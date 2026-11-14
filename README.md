@@ -31,6 +31,10 @@ The full list is in [docs/FEATURES.md](docs/FEATURES.md).
 
 ```bash
 docker compose up -d db          # Postgres 18 + pgvector on localhost:5434
+# or, with Apple's container instead of Docker (same port, same db/init scripts):
+#   container run -d --name commonplace-devdb -p 127.0.0.1:5434:5432 -e POSTGRES_USER=commonplace \
+#     -e POSTGRES_PASSWORD=commonplace -e POSTGRES_DB=commonplace \
+#     -v "$PWD/db/init":/docker-entrypoint-initdb.d:ro pgvector/pgvector:pg18
 cp .env.example .env             # defaults work as-is
 bun install
 bun run dev                      # http://localhost:3000 (hot reload)
@@ -134,7 +138,8 @@ and uses its own scratch database (`commonplace_ui`).
 
 The end-to-end suite uses its own database, `commonplace_test`, which `db/init/` creates the first
 time the Postgres container starts. (On a cluster created before that, run
-`docker compose exec db psql -U commonplace -c "create database commonplace_test"` once.)
+`docker compose exec db psql -U commonplace -c "create database commonplace_test"` once, or
+`container exec commonplace-devdb psql …` with Apple's container.)
 It drives two users through accounts, sharing, search, import and export, history, and live
 co-editing, using the stock `y-websocket` client.
 

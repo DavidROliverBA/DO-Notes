@@ -9,6 +9,7 @@ import * as shareLink from "./shareLink";
 import * as notifications from "./notifications";
 import * as comments from "./comments";
 import { isCanvasPath } from "./canvas";
+import { resolveFile } from "./markdown";
 import { boardsFor } from "./boards";
 import { assignIds, exportBundle, missingIds } from "./aixf";
 import type { Server } from "bun";
@@ -20,6 +21,9 @@ import * as assistants from "./assistants";
 import * as git from "./git";
 import * as gitAuto from "./gitAuto";
 import * as graph from "./graph";
+import { convertToHubs, listRestorePoints, previewHubs } from "./hubs";
+import { convertBoards, previewBoards, undoAny } from "./boardBoxes";
+import { getLayout, setLayout } from "./map";
 import * as web from "./web";
 import * as github from "./github";
 import * as captureTokens from "./capture";
@@ -48,6 +52,9 @@ import { backlinksWithProperty, dayActivity, listTypes, relationsFrom, renameTyp
 import { addKinds, vaultKinds } from "./relationshipIndex";
 import { PROP_KINDS, TYPE_COLOURS } from "./types";
 import { linkCard, saveWeblink } from "./weblinks";
+import { setSummarySettings, summarise, summarySettings } from "./summaries";
+import * as recallImport from "./recallImport";
+import * as review from "./review";
 import { bookmarks, linkMention, removeSearch, savedSearches, saveSearch, setBookmark, setTask, unlinkedMentions, vaultTasks } from "./vaultViews";
 import { dataviewFile, dataviewPages, runDataview } from "./dataviewVault";
 import { settings } from "./settings";
@@ -129,7 +136,7 @@ const Credentials = z.object({ email: z.string().max(320), password: z.string().
 const Role = z.enum(["owner", "editor", "viewer"]);
 const AssistantDraft = z.object({
   name: z.string().max(30),
-  provider: z.enum(["anthropic", "openai", "relaxai", "compatible"]),
+  provider: z.enum(["anthropic", "openai", "relaxai", "compatible", "apple"]),
   baseUrl: z.string().max(500).optional(),
   model: z.string().max(200).optional(),
   apiKey: z.string().max(1000),
@@ -283,6 +290,18 @@ export const apiRoutes = {
       return notifications.list(user.id);
     }),
   },
+  // Summaries of saved articles (src/summaries.ts): which assistant writes them as articles are saved.
+  "/api/me/summaries": {
+    GET: route(async ({ req }) => summarySettings((await requireUser(req)).id)),
+    PUT: route(async ({ req }) => {
+      const user = await requireUser(req);
+      const b = await body(req, z.object({ assistantId: z.number().int().positive().nullable() }));
+      return setSummarySettings(user.id, b);
+    }),
+  },
+  "/api/me/recall-import": {
+    GET: route(async ({ req }) => recallImport.importStatus((await requireUser(req)).id)),
+  },
   "/api/me/reminders": {
     // Reminders for dated tasks (F35): the apps fetch these and schedule the alerts.
     GET: route(async ({ req }) => {
@@ -292,7 +311,8 @@ export const apiRoutes = {
     }),
     PATCH: route(async ({ req }) => {
       const user = await requireUser(req);
-      const b = await body(req, z.object({ on: z.boolean().optional(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Give the time as HH:MM").optional() }));
+      const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Give the time as HH:MM");
+      const b = await body(req, z.object({ on: z.boolean().optional(), time: hhmm.optional(), journalOn: z.boolean().optional(), journalTime: hhmm.optional() }));
       return setReminderSettings(user.id, b);
     }),
   },
@@ -841,6 +861,42 @@ export const apiRoutes = {
   "/api/vaults/:v/types": {
     GET: route(async (ctx) => listTypes((await vaultCtx(ctx, "viewer")).vaultId)),
   },
+  // Folders to hub notes (F42 step 2, src/hubs.ts): what it would do, then do it (owners), with a
+  // restore point that undoes it for 30 days.
+  "/api/vaults/:v/hubs": {
+    GET: route(async (ctx) => previewHubs((await vaultCtx(ctx, "owner")).vaultId)),
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "owner");
+      return convertToHubs(vaultId, user.id);
+    }),
+  },
+  // The map (F42 step 3, src/map.ts): each note's order in its box and where it was put.
+  "/api/vaults/:v/map": {
+    GET: route(async (ctx) => ({ items: await getLayout((await vaultCtx(ctx, "viewer")).vaultId) })),
+    PUT: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      const n = z.number().finite().nullable().optional();
+      const b = await body(ctx.req, z.object({ items: z.array(z.object({ note: z.number().int(), ord: n, x: n, y: n })).max(5000) }));
+      return { saved: await setLayout(vaultId, b.items, user.id) };
+    }),
+  },
+  // Boards to boxes (F42 step 7, src/boardBoxes.ts): what it would do, then do it (owners).
+  "/api/vaults/:v/boards-to-boxes": {
+    GET: route(async (ctx) => previewBoards((await vaultCtx(ctx, "owner")).vaultId)),
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "owner");
+      return convertBoards(vaultId, user.id);
+    }),
+  },
+  "/api/vaults/:v/restore-points": {
+    GET: route(async (ctx) => listRestorePoints((await vaultCtx(ctx, "owner")).vaultId)),
+  },
+  "/api/vaults/:v/restore-points/:id/undo": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "owner");
+      return undoAny(vaultId, id(ctx.req.params.id), user.id);
+    }),
+  },
   // The kinds of relationship (F31): the collection's own (its Relationships note), its types'
   // relations, and AI-XF's core kinds.
   "/api/vaults/:v/relationships": {
@@ -891,6 +947,48 @@ export const apiRoutes = {
       const { vaultId, user } = await vaultCtx(ctx, "editor");
       const b = await body(ctx.req, z.object({ url: z.string().min(1).max(4000), title: z.string().max(300).default("") }));
       return saveWeblink(vaultId, user.id, b.url, b.title);
+    }),
+  },
+  // Bring cards in from Recall (src/recallImport.ts): GET counts what would come, POST starts it in
+  // the background, and /api/me/recall-import says how it's going.
+  "/api/vaults/:v/recall-import": {
+    GET: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      return recallImport.planImport(user, vaultId, sinceParam(ctx.url.searchParams.get("since")));
+    }),
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      const b = await body(ctx.req, z.object({ since: z.string().nullable().optional() }));
+      return recallImport.startImport(user, vaultId, sinceParam(b.since ?? null));
+    }),
+  },
+  // Review of saved articles (src/review.ts): what's due today, an answer, and a quiz.
+  "/api/vaults/:v/review": {
+    GET: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "viewer");
+      return review.dueCards(user, vaultId);
+    }),
+  },
+  "/api/vaults/:v/review/:id": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "viewer");
+      const b = await body(ctx.req, z.object({ answer: z.enum(["remembered", "again", "stop"]) }));
+      return review.answer(user, vaultId, Number(ctx.req.params.id), b.answer);
+    }),
+  },
+  "/api/vaults/:v/review/:id/quiz": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "viewer");
+      const b = await body(ctx.req, z.object({ assistantId: z.number().int().positive().nullable().optional() }));
+      return review.quiz(user, vaultId, Number(ctx.req.params.id), b.assistantId);
+    }),
+  },
+  // ⋯ → Summarise article: a Weblink note's article, by the assistant given or the one chosen.
+  "/api/vaults/:v/notes/:id/summarise": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      const b = await body(ctx.req, z.object({ assistantId: z.number().int().positive().nullable().optional() }));
+      return summarise(user, vaultId, Number(ctx.req.params.id), b.assistantId);
     }),
   },
   // A link card (F28): what a page on its own line says about itself. Anyone who can read the
@@ -978,14 +1076,18 @@ export const apiRoutes = {
     GET: route(async (ctx) => shareLink.shareState((await vaultCtx(ctx, "viewer")).vaultId, id(ctx.req.params.id))),
     POST: route(async (ctx) => {
       const { vaultId, user } = await vaultCtx(ctx, "editor");
-      const b = await body(ctx.req, z.object({ tz: z.string().max(64).optional() }).default({}));
-      return shareLink.shareNote(vaultId, id(ctx.req.params.id), user, b.tz);
+      const b = await body(ctx.req, z.object({ tz: z.string().max(64).optional(), medium: z.boolean().optional() }).default({}));
+      return shareLink.shareNote(vaultId, id(ctx.req.params.id), user, b.tz, b.medium);
     }),
     PATCH: route(async (ctx) => {
       const { vaultId } = await vaultCtx(ctx, "editor");
       const b = await body(ctx.req, z.object({ live: z.boolean() }));
       return shareLink.setShareLive(vaultId, id(ctx.req.params.id), b.live);
     }),
+  },
+  // Publish to Medium: what Medium's importer would lose, before the share page is made for it.
+  "/api/vaults/:v/notes/:id/medium": {
+    GET: route(async (ctx) => shareLink.mediumCheck((await vaultCtx(ctx, "editor")).vaultId, id(ctx.req.params.id))),
   },
   // A Weblink note's address saved into the person's Longview (F30 step 4); never the note.
   "/api/vaults/:v/notes/:id/longview": {
@@ -1559,14 +1661,26 @@ export const apiRoutes = {
     }),
   },
   "/api/vaults/:v/files": {
-    // ?path=exact/path.png, or ?name=path.png resolved by basename.
+    // ?path=<link target>&from=<the note's path>: resolved as published sites do (resolveFile):
+    // relative to the note's folder (./ and ../, never above the top), the exact path, then the
+    // shortest path ending with it. Only this collection's attachments are ever candidates.
     GET: route(async (ctx) => {
       const { vaultId } = await vaultCtx(ctx, "viewer");
       const p = ctx.url.searchParams.get("path") ?? "";
-      const [f] = await sql`
-        select path, mime, data from attachments
-        where vault_id = ${vaultId} and (lower(path) = lower(${p}) or lower(path) like ${"%/" + p.toLowerCase().replace(/[%_\\]/g, "\\$&")})
-        order by (lower(path) = lower(${p})) desc, length(path) limit 1`;
+      const from = ctx.url.searchParams.get("from") ?? "";
+      const base = (p.split(/[?#]/)[0]!.split("/").pop() ?? "").trim().toLowerCase();
+      if (!base || base === "." || base === "..") throw new HttpError(404, "File not found");
+      // Every path resolveFile could pick ends with the link's file name (it decodes %20 and the like).
+      let decoded = base;
+      try {
+        decoded = decodeURIComponent(base);
+      } catch {}
+      const like = (n: string) => "%/" + n.replace(/[%_\\]/g, "\\$&");
+      const candidates = await sql<{ path: string }[]>`
+        select path from attachments
+        where vault_id = ${vaultId} and (lower(path) in (${base}, ${decoded}) or lower(path) like ${like(base)} or lower(path) like ${like(decoded)})`;
+      const path = resolveFile(candidates.map((c) => c.path), from, p);
+      const [f] = path ? await sql`select path, mime, data from attachments where vault_id = ${vaultId} and path = ${path}` : [];
       if (!f) throw new HttpError(404, "File not found");
       return new Response(new Uint8Array(f.data), {
         headers: {
@@ -1588,3 +1702,10 @@ export const apiRoutes = {
     }),
   },
 };
+
+/** A "saved since" date for the Recall import: YYYY-MM-DD, or none. */
+function sinceParam(v: string | null | undefined): string | null {
+  if (!v) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new HttpError(400, "Give the date as YYYY-MM-DD");
+  return v;
+}

@@ -62,6 +62,15 @@ export function startFakeLongview(port: number) {
   return { seen, stop: () => server.stop(true) };
 }
 
+/** Cards in the fake Recall, for the import: an article, a video with no notes, a long one in two
+ *  pages, and one whose page is already saved as a Weblink in the test. */
+export const CARDS = [
+  { id: "card-a1", title: "Tiling a Wet Room", created_at: "2026-01-05T10:00:00Z", source_url: "https://tiles.example/wet-room", tags: [{ name: "Tiling", path: "Home / DIY / Tiling" }], text: "## Notes\nMy note: [[do this]] in spring. #nottag\n\n### Summary\nA guide.\n## Content\n# Wet rooms\n\nSeal the floor <script>x()</script>first. ==Wait a day.== Ask [Sam](24791f5d-57ac-4539-add8-9a22cc0ecb8e).\n\n![tray](https://tiles.example/tray.jpg)" },
+  { id: "card-b2", title: "A Talk on Grout", created_at: "2026-02-10T10:00:00Z", source_url: "https://www.youtube.com/watch?v=grout", tags: [], text: "## Content\n[00:00] Welcome to the talk about grout." },
+  { id: "card-c3", title: "Long Read", created_at: "2026-03-01T10:00:00Z", source_url: "https://long.example/read", tags: [{ name: "Reading" }], text: "## Content\nFirst page of the long read.<<page>>\n\nSecond page of the long read." },
+  { id: "card-d4", title: "Already Saved", created_at: "2026-04-01T10:00:00Z", source_url: "https://example.com/already", tags: [], text: "## Content\nShould not be brought in." },
+];
+
 export function startFakeRecall(port: number) {
   const base = `http://localhost:${port}`;
   const seen: Seen[] = [];
@@ -138,6 +147,20 @@ export function startFakeRecall(port: number) {
           seen.push({ tool: name, args, auth });
           if (name === "summarise_card") return { summary: "A guide to tiling." };
           if (name === "search") return { cards: [{ card_id: "card_tiles42", title: "How to tile a bathroom", source_url: "https://example.com/tiles", chunks: ["Use a notched trowel."] }], has_more: false };
+          // The cards an import lists and reads (src/recallImport.ts), two to a page.
+          if (name === "filter_by_metadata") {
+            const from = Number(args.cursor ?? 0);
+            const list = CARDS.filter((c) => !args.date_from || c.created_at >= args.date_from).slice(from, from + 2);
+            const more = from + 2 < CARDS.filter((c) => !args.date_from || c.created_at >= args.date_from).length;
+            return { results: list.map(({ id, title, created_at, source_url }) => ({ id, title, created_at, source_url })), total_count: CARDS.length, has_more: more, next_cursor: more ? String(from + 2) : null };
+          }
+          const card = CARDS.find((c) => c.id === args.id);
+          if (name === "fetch" && card) {
+            // The long card comes in two pages.
+            const pages = card.text.split("<<page>>");
+            const at = Number(args.cursor ?? 0);
+            return { id: card.id, title: card.title, url: `https://app.recall.it/item/${card.id}`, text: pages[at], metadata: { created_at: card.created_at, source_url: card.source_url, tags: card.tags }, has_more: at + 1 < pages.length, next_cursor: at + 1 < pages.length ? String(at + 1) : null };
+          }
           if (name === "fetch") return { id: args.id, title: "How to tile a bathroom", text: "## Notes\nGood guide.\n## Content\nUse a notched trowel." };
           throw new Error(`no tool ${name}`);
         }, true);

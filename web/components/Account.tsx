@@ -81,6 +81,7 @@ export function AccountSettings({ user, onChanged }: { user: User; onChanged: ()
         </p>
       </section>
       <Reminders />
+      <SavedArticles />
       <SignIn />
       <Passkeys />
       <section className="settings-section">
@@ -100,15 +101,20 @@ export function AccountSettings({ user, onChanged }: { user: User; onChanged: ()
   );
 }
 
-/** Reminders for dated tasks (F35): on or off, and the time for a task with only a date. The
- *  DO Notes apps on the iPhone and Mac schedule the alerts (src/reminders.ts). */
+/** Reminders for dated tasks (F35): on or off, and the time for a task with only a date; and the
+ *  daily nudge to write in the journal. The DO Notes apps on the iPhone and Mac schedule the alerts
+ *  (src/reminders.ts). */
+type ReminderPrefs = { on: boolean; time: string; journal: { on: boolean; time: string } };
 function Reminders() {
-  const [s, setS] = useState<{ on: boolean; time: string } | null>(null);
+  const [s, setS] = useState<ReminderPrefs | null>(null);
   useEffect(() => {
-    api<{ on: boolean; time: string }>("/me/reminders?days=1").then(({ on, time }) => setS({ on, time }), toastError);
+    api<ReminderPrefs>("/me/reminders?days=1").then(({ on, time, journal }) => setS({ on, time, journal }), toastError);
   }, []);
-  const save = (change: Partial<{ on: boolean; time: string }>, said: string) =>
-    attempt(async () => setS(await api<{ on: boolean; time: string }>("/me/reminders", { method: "PATCH", body: change })), said);
+  const save = (change: Partial<{ on: boolean; time: string; journalOn: boolean; journalTime: string }>, said: string) =>
+    attempt(async () => {
+      const r = await api<ReminderPrefs>("/me/reminders", { method: "PATCH", body: change });
+      setS({ on: r.on, time: r.time, journal: r.journal });
+    }, said);
   if (!s) return null;
   return (
     <section className="settings-section">
@@ -120,9 +126,52 @@ function Reminders() {
         <label htmlFor="reminder-time">For a task with only a date, remind me at</label>
         <input id="reminder-time" type="time" value={s.time} disabled={!s.on} onChange={(e) => e.target.value && void save({ time: e.target.value }, `Reminders at ${e.target.value}`)} />
       </div>
+      <label className="check">
+        <input type="checkbox" checked={s.journal.on} onChange={(e) => void save({ journalOn: e.target.checked }, e.target.checked ? "Journal reminder on" : "Journal reminder off")} /> Remind me to write in my journal
+      </label>
+      <div className="row wrap">
+        <label htmlFor="journal-reminder-time">Each day at</label>
+        <input id="journal-reminder-time" type="time" value={s.journal.time} disabled={!s.journal.on} onChange={(e) => e.target.value && void save({ journalTime: e.target.value }, `Journal reminder at ${e.target.value}`)} />
+      </div>
       <p className="muted">
         The DO Notes app on your iPhone and Mac reminds you on the day. A task reminds you when it has a date (📅 2026-11-02) and is in a note you wrote or last edited, or names you (@Name or
-        [[Name]]). Add ⏰ 14:30 for a time of its own.
+        [[Name]]). Add ⏰ 14:30 for a time of its own. The journal reminder opens a new entry in your home collection, and skips a day you've already written.
+      </p>
+    </section>
+  );
+}
+
+/** Saved articles (src/summaries.ts): the assistant that summarises a Weblink's article as it's
+ *  saved, or none (⋯ → Summarise article still works). */
+function SavedArticles() {
+  const [list, setList] = useState<{ id: number; name: string; provider: string; model: string }[] | null>(null);
+  const [chosen, setChosen] = useState<number | null>(null);
+  useEffect(() => {
+    Promise.all([api<{ id: number; name: string; provider: string; model: string }[]>("/me/assistants"), api<{ assistantId: number | null }>("/me/summaries")]).then(([a, s]) => {
+      setList(a.filter((x) => x.provider !== "apple"));
+      setChosen(s.assistantId);
+    }, toastError);
+  }, []);
+  if (!list) return null;
+  const save = (id: number | null) =>
+    attempt(async () => setChosen((await api<{ assistantId: number | null }>("/me/summaries", { method: "PUT", body: { assistantId: id } })).assistantId), id === null ? "Saved articles won't be summarised" : `Saved articles are summarised by ${list.find((a) => a.id === id)?.name}`);
+  return (
+    <section className="settings-section">
+      <h3>Saved articles</h3>
+      <div className="row wrap">
+        <label htmlFor="summarise-with">Summarise each article I save with</label>
+        <select id="summarise-with" value={chosen ?? ""} onChange={(e) => void save(e.target.value ? Number(e.target.value) : null)} disabled={!list.length}>
+          <option value="">No one (I'll ask)</option>
+          {list.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name} ({a.model})
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="muted">
+        A page you save from the clipper, the iPhone or ⌘K keeps its whole article. The assistant you choose reads it and adds a Summary above your Notes: a few sentences, the key points and
+        tags, using your tags where they fit. Only the article is sent, never your notes, and its spending counts towards that assistant's daily limit. {list.length ? "" : "Add an assistant in AI assistants first."}
       </p>
     </section>
   );

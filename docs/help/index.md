@@ -27,8 +27,10 @@ flowchart TB
 | [Writing notes](writing.md) | Live Preview, formatting, the `/` menu, tables, pictures |
 | [Links and embeds](links.md) | `[[Links]]`, backlinks, notes inside notes |
 | [The graph](graph.md) | Notes and links by type, around one note, filters and parts of the collection |
-| [Boards](boards.md) | Notes as cards on a whiteboard, joined by arrows (`.canvas`) |
+| [Boards and the map](boards.md) | Turning boards (`.canvas`) into boxes on the map |
 | [Organising notes](organising.md) | Folders, tags, bookmarks, Trash and version history |
+| [Placing notes](placing.md) | Notes placed by their relationships instead of folders |
+| [The map](map.md) | Notes as areas and boxes, with their relationships as lines |
 | [Properties and types](types.md) | Properties, and types such as Person, Meeting and Book |
 | [Tasks and daily notes](tasks.md) | Every to-do in one place, and a note for each day |
 | [The journal](journal.md) | Entries in your daily notes, the journal page and On this day |

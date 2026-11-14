@@ -10,7 +10,7 @@ import { settings } from "./settings";
 import { authenticateToken } from "./tokens";
 import { saveAttachment } from "./transfer";
 import { setFileText } from "./fileText";
-import { saveWeblink } from "./weblinks";
+import { MAX_SENT_HTML, saveWeblink } from "./weblinks";
 import * as vaults from "./vaults";
 
 const MAX_ITEMS = 10;
@@ -35,6 +35,8 @@ export interface Shared {
   texts: string[];
   urls: string[];
   title: string;
+  /** The page itself, as the clipper's browser has it (F37): its article is kept in the Weblink. */
+  html: string;
 }
 
 /**
@@ -45,7 +47,7 @@ export interface Shared {
  */
 async function readShared(req: Request): Promise<Shared> {
   const type = req.headers.get("content-type") ?? "";
-  const out: Shared = { files: [], fileTexts: [], texts: [], urls: [], title: "" };
+  const out: Shared = { files: [], fileTexts: [], texts: [], urls: [], title: "", html: "" };
   if (type.includes("multipart/form-data") || type.includes("application/x-www-form-urlencoded")) {
     const form = await req.formData();
     for (const [key, v] of form.entries()) {
@@ -53,6 +55,7 @@ async function readShared(req: Request): Promise<Shared> {
         const f = v as unknown as File;
         if (f.size > 0) out.files.push(f);
       } else if (key === "title") out.title = v;
+      else if (key === "html") out.html = v.slice(0, MAX_SENT_HTML);
       else if (key === "file_text") out.fileTexts.push(v.slice(0, 200_000));
       else if (key === "url") out.urls.push(...v.split(/\s+/).filter((u) => URL_ONLY.test(u)));
       else if (key === "item" || key === "text") out.texts.push(v);
@@ -70,6 +73,7 @@ async function readShared(req: Request): Promise<Shared> {
     if (typeof b.text === "string") out.texts.push(b.text);
     if (Array.isArray(b.items)) out.texts.push(...b.items.filter((x): x is string => typeof x === "string"));
     if (typeof b.title === "string") out.title = b.title;
+    if (typeof b.html === "string") out.html = b.html.slice(0, MAX_SENT_HTML);
     return out;
   }
   out.texts.push(await req.text());
@@ -149,6 +153,7 @@ export async function capture(req: Request): Promise<{ ok: true; message: string
 
   const at = when();
   const entries: string[] = [];
+  let articles = 0;
   for (const [i, file] of files.entries()) {
     const path = await saveAttachment(vaultId, user.id, await preparePhoto(await named(file)), "attachments");
     const words = (shared.fileTexts[i] ?? "").trim();
@@ -162,7 +167,11 @@ export async function capture(req: Request): Promise<{ ok: true; message: string
     const link = /^\[([^\]]*)\]\((https?:\/\/\S+)\)$/.exec(line);
     if (link) {
       try {
-        const w = await saveWeblink(vaultId, user.id, decodeURI(link[2]!), link[1]!);
+        const target = decodeURI(link[2]!);
+        // The page sent with it is for its own link only (the clipper sends one page at a time).
+        const html = shared.html && shared.urls.length === 1 && shared.urls[0] === target ? shared.html : "";
+        const w = await saveWeblink(vaultId, user.id, target, link[1]!, { html });
+        if (w.article) articles++;
         entries.push(entryFor(`[[${w.path.replace(/\.md$/, "")}|${w.title}]]`, at));
         continue;
       } catch {
@@ -177,7 +186,7 @@ export async function capture(req: Request): Promise<{ ok: true; message: string
     const intro = `# ${notePath.replace(/\.md$/, "").split("/").pop()}\n\nShared from your phone. Tick things off as you file them.\n\n`;
     try {
       const created = await createNote(vaultId, user.id, notePath, appendEntries(intro, entries));
-      return { ok: true, message: saved(entries.length, created.title), note: { id: created.id, path: created.path }, added: entries.length };
+      return { ok: true, message: saved(entries.length, created.title, articles), note: { id: created.id, path: created.path }, added: entries.length };
     } catch (e) {
       // Two shares at once: the other one created it; append to it instead.
       if (!(e instanceof HttpError && e.status === 409)) throw e;
@@ -186,7 +195,7 @@ export async function capture(req: Request): Promise<{ ok: true; message: string
     }
   }
   await overwriteContent(note.id, (cur) => appendEntries(cur, entries), user.id);
-  return { ok: true, message: saved(entries.length, note.path.replace(/\.md$/, "").split("/").pop()!), note: { id: note.id, path: note.path }, added: entries.length };
+  return { ok: true, message: saved(entries.length, note.path.replace(/\.md$/, "").split("/").pop()!, articles), note: { id: note.id, path: note.path }, added: entries.length };
 }
 
 const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/heic": "heic", "image/gif": "gif", "image/webp": "webp", "application/pdf": "pdf", "video/quicktime": "mov", "video/mp4": "mp4", "audio/mp4": "m4a", "audio/x-m4a": "m4a" };
@@ -218,4 +227,5 @@ async function named(file: File): Promise<File> {
   return new File([await file.arrayBuffer()], `${file.name && file.name !== "blob" ? file.name : `Shared ${stamp}`}.${ext}`, { type: file.type });
 }
 
-const saved = (n: number, where: string) => `Saved ${n === 1 ? "it" : `${n} items`} to ${where}`;
+const saved = (n: number, where: string, articles = 0) =>
+  `Saved ${n === 1 ? "it" : `${n} items`} to ${where}${!articles ? "" : n === 1 ? ", with the article" : `, with ${articles === 1 ? "an article" : `${articles} articles`}`}`;

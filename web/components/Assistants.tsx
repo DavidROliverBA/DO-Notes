@@ -11,7 +11,7 @@ import { confirmDialog, toast, toastError } from "../ui/overlays";
 import { useAssistants } from "./AiPanel";
 import { editAssistant } from "./AssistantDialog";
 
-const LABEL = { anthropic: "Anthropic", openai: "OpenAI", relaxai: "relaxAI", compatible: "OpenAI-compatible" } as const;
+const LABEL = { anthropic: "Anthropic", openai: "OpenAI", relaxai: "relaxAI", compatible: "OpenAI-compatible", apple: "Apple Intelligence, on the device" } as const;
 
 export function Assistants() {
   const ready = useAssistants();

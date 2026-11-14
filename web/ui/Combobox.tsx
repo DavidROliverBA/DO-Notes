@@ -116,7 +116,7 @@ export function Combobox({
               role="option"
               aria-selected={i === sel}
               className={i === sel ? "on" : ""}
-              onMouseEnter={() => setSel(i)}
+              onMouseMove={() => setSel(i)}
               onMouseDown={(e) => (e.preventDefault(), choose(i))}
             >
               {o.icon && <Icon name={o.icon} size={16} />}
@@ -125,7 +125,7 @@ export function Combobox({
             </li>
           ))}
           {offerNew && (
-            <li id={optId(shown.length)} role="option" aria-selected={sel === shown.length} className={sel === shown.length ? "on" : ""} onMouseEnter={() => setSel(shown.length)} onMouseDown={(e) => (e.preventDefault(), choose(shown.length))}>
+            <li id={optId(shown.length)} role="option" aria-selected={sel === shown.length} className={sel === shown.length ? "on" : ""} onMouseMove={() => setSel(shown.length)} onMouseDown={(e) => (e.preventDefault(), choose(shown.length))}>
               <Icon name="plus" size={16} />
               <span className="choose-label">{create!.label(typed)}</span>
             </li>

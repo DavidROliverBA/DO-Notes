@@ -18,6 +18,8 @@ interface Props {
   conv: Conversation;
   vaultId: number;
   notes: NoteSummary[];
+  /** The open note's path, so `./` and `../` pictures in replies resolve against its folder. */
+  notePath?: string;
   onOpenLink: (target: string) => void;
   /** Shown above the messages: the assistant picker in the panel, a title inline. */
   header?: React.ReactNode;
@@ -55,7 +57,7 @@ export function AiChat(p: Props) {
     void conv.send(t);
   };
 
-  const html = (md: string) => renderMarkdown(md, p.vaultId, p.notes);
+  const html = (md: string) => renderMarkdown(md, p.vaultId, p.notes, p.notePath);
   const onClick = (e: React.MouseEvent) => {
     const link = (e.target as HTMLElement).closest("a.internal-link") as HTMLAnchorElement | null;
     if (link) {
@@ -66,9 +68,10 @@ export function AiChat(p: Props) {
 
   const waiting = conv.pending.filter((x) => !conv.decided.has(x.id));
   const used = conv.usage.input || conv.usage.output;
-  const cost = !used ? "" : conv.cost !== null ? `≈ ${pounds(conv.cost)}` : `${tokens(conv.usage.input)} in · ${tokens(conv.usage.output)} out`;
+  const onDevice = conv.assistant.provider === "apple";
+  const cost = onDevice ? "On this device" : !used ? "" : conv.cost !== null ? `≈ ${pounds(conv.cost)}` : `${tokens(conv.usage.input)} in · ${tokens(conv.usage.output)} out`;
   const t = conv.today;
-  const costTitle = [
+  const costTitle = onDevice ? "Apple Intelligence answers on this iPhone or Mac: free, and your notes go to no AI company." : [
     `${tokens(conv.usage.input)} tokens in, ${tokens(conv.usage.output)} out this conversation, billed to your key.`,
     t ? `${conv.assistant.name} today: ${pounds(t.spent)}${t.cap !== null ? ` of its ${pounds(t.cap)} limit` : ""}.` : "",
   ].join(" ");

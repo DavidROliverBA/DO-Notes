@@ -1,9 +1,7 @@
-/* The formatting bar under the note on touch screens (NoteView): link, tag, bold, colour,
-   picture, task, list, heading, undo. Hidden unless the device has no hover. */
+/* The formatting bar under the note on touch screens (NoteView): undo, redo, heading, bold,
+   italic, task, list, link, tag, colour, picture. Hidden unless the device has no hover. */
 .format-bar {
   display: none;
-  gap: 2px;
-  overflow-x: auto;
   border-top: 1px solid var(--line);
   background: var(--bg2);
   padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
@@ -30,4 +28,34 @@
   font-weight: 700;
   text-decoration: underline 3px var(--tc-red);
   text-underline-offset: 3px;
+}
+.format-scroll {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.format-scroll::-webkit-scrollbar {
+  display: none;
+}
+.format-scroll button {
+  flex: none;
+}
+/* Hide keyboard: at the end, outside the scrolling row, and only while there is one to hide. */
+.format-done {
+  display: none;
+  flex: none;
+  border-left: 1px solid var(--line) !important;
+  border-radius: 0;
+  color: var(--muted) !important;
+}
+.keyboard-up .format-done {
+  display: inline-flex;
+  align-items: center;
+}
+/* More buttons past the right edge: the edge fades, so the bar looks like it scrolls. */
+.format-scroll.more {
+  mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
 }

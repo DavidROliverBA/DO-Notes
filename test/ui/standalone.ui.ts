@@ -8,7 +8,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import puppeteer, { type Browser, type KeyInput, type Page } from "puppeteer-core";
-import { chromePath } from "./chrome";
+import { CHROME_ARGS, chromePath } from "./chrome";
+import { MOD } from "./keys";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const PORT = 3480;
@@ -35,7 +36,7 @@ beforeAll(async () => {
   if (build.exitCode !== 0) throw new Error(build.stderr.toString());
   const html = Bun.file(join(ROOT, "standalone", "dist", "commonplace.html"));
   server = Bun.serve({ port: PORT, fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }) });
-  browser = await puppeteer.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
+  browser = await puppeteer.launch({ executablePath: chromePath(), headless: true, args: CHROME_ARGS });
 });
 afterAll(async () => {
   await browser?.close();
@@ -77,9 +78,9 @@ async function until(check: () => Promise<boolean>) {
 }
 
 const press = async (p: Page, key: KeyInput) => {
-  await p.keyboard.down("Meta");
+  await p.keyboard.down(MOD);
   await p.keyboard.press(key);
-  await p.keyboard.up("Meta");
+  await p.keyboard.up(MOD);
 };
 
 const today = () => {
@@ -132,9 +133,9 @@ describe("standalone, with a folder", () => {
 
   test("typing is written to the file", async () => {
     await page.click(".cm-content");
-    await page.keyboard.down("Meta");
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.up("Meta");
+    await page.keyboard.down(MOD);
+    await page.keyboard.press("End");
+    await page.keyboard.up(MOD);
     await page.keyboard.type("\nAdded line.");
     await page.waitForFunction(() => document.querySelector(".standalone-foot")?.textContent?.includes("Saved to the folder"));
     expect(await readFile(page, "Projects/Plan.md")).toContain("Added line.");
@@ -289,9 +290,9 @@ describe("standalone, with a folder", () => {
   });
 
   test("⌘O opens a note by name", async () => {
-    await page.keyboard.down("Meta");
+    await page.keyboard.down(MOD);
     await page.keyboard.press("o");
-    await page.keyboard.up("Meta");
+    await page.keyboard.up(MOD);
     await page.waitForSelector(".switcher input");
     await page.type(".switcher input", "welc");
     await page.keyboard.press("Enter");
@@ -345,9 +346,9 @@ describe("standalone, with a folder", () => {
     await page.waitForSelector(".choose-list");
     await clickText(page, ".choose-list li", "Meeting");
     await page.waitForSelector(".modal input[type=text], .modal input:not([type])");
-    await page.keyboard.down("Meta");
+    await page.keyboard.down(MOD);
     await page.keyboard.press("a");
-    await page.keyboard.up("Meta");
+    await page.keyboard.up(MOD);
     await page.keyboard.type("Standup");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.querySelector(".note-title")?.textContent === "Standup");

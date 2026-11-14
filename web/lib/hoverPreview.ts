@@ -57,7 +57,7 @@ export async function previewContent(vaultId: number, notes: NoteSummary[], targ
   const page = box.appendChild(document.createElement("div"));
   page.className = "markdown hover-preview-text";
   // renderMarkdown sanitises (DOMPurify), as in reading view.
-  page.innerHTML = text ? renderMarkdown(text, vaultId, notes) : `<p class="muted">Nothing written yet.</p>`;
+  page.innerHTML = text ? renderMarkdown(text, vaultId, notes, n.path) : `<p class="muted">Nothing written yet.</p>`;
   if (more) page.insertAdjacentHTML("beforeend", `<p class="hover-preview-more">…</p>`);
   return box;
 }

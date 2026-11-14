@@ -43,14 +43,28 @@ const safeDecode = (s: string) => {
   }
 };
 
-/** Where an attachment in the vault is served from (src/api.ts, with nosniff and a sandboxing CSP). */
-export function fileUrl(vaultId: number, path: string) {
-  return `/api/vaults/${vaultId}/files?path=${encodeURIComponent(path)}`;
+/** Where an attachment in the vault is served from (src/api.ts, with nosniff and a sandboxing CSP).
+ *  `from` is the path of the note the link is in: the server resolves `./` and `../` links
+ *  against its folder, as published sites do (`resolveFile`, src/markdown.ts). */
+export function fileUrl(vaultId: number, path: string, from?: string) {
+  return `/api/vaults/${vaultId}/files?path=${encodeURIComponent(path)}${from ? `&from=${encodeURIComponent(from)}` : ""}`;
 }
 
-export function renderMarkdown(md: string, vaultId: number, notes: NoteSummary[]): string {
+/** A `./` or `../` file link: it means nothing until the linking note's own path is known. */
+export const isRelativeLink = (path: string) => /^\.\.?\//.test(path.trim());
+
+/** fileUrl, or null for a relative link while its note's path isn't known yet, so a picture waits
+ *  for the path (as Live Preview does) instead of asking for a file that 404s. */
+export function noteFileUrl(vaultId: number, path: string, from?: string): string | null {
+  return !from && isRelativeLink(path) ? null : fileUrl(vaultId, path, from);
+}
+
+/** `notePath` is the path of the note the markdown is from, so its relative file links resolve;
+ *  until it's known, `./` and `../` pictures and file links are held back (shown as plain text). */
+export function renderMarkdown(md: string, vaultId: number, notes: NoteSummary[], notePath?: string): string {
   const { data, body, raw } = parseFrontmatter(md);
   let taskIndex = 0;
+  const fileOf = (path: string) => noteFileUrl(vaultId, path, notePath);
 
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use({
@@ -67,14 +81,16 @@ export function renderMarkdown(md: string, vaultId: number, notes: NoteSummary[]
           const target: string = t.target;
           if (t.embed && isAttachmentPath(target)) {
             const path = target.split("#")[0]!;
+            const url = fileOf(path);
+            if (!url) return `<span class="file-waiting">${esc(path)}</span>`;
             // Embeds are sized with ![[img.png|300]] or |300x200.
             const size = /^(\d+)(?:x(\d+))?$/.exec(t.alias ?? "");
             if (/\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$/i.test(path)) {
-              return `<img src="${esc(fileUrl(vaultId, path))}" alt="${esc(size ? path : (t.alias ?? path))}" loading="lazy"${size ? ` width="${size[1]}"${size[2] ? ` height="${size[2]}"` : ""}` : ""}>`;
+              return `<img src="${esc(url)}" alt="${esc(size ? path : (t.alias ?? path))}" loading="lazy"${size ? ` width="${size[1]}"${size[2] ? ` height="${size[2]}"` : ""}` : ""}>`;
             }
-            if (/\.(mp3|m4a|wav|ogg)$/i.test(path)) return `<audio controls src="${esc(fileUrl(vaultId, path))}"></audio>`;
-            if (/\.(mp4|mov|webm)$/i.test(path)) return `<video controls src="${esc(fileUrl(vaultId, path))}"></video>`;
-            return `<a href="${esc(fileUrl(vaultId, path))}" target="_blank" rel="noopener">📎 ${esc(path)}</a>`;
+            if (/\.(mp3|m4a|wav|ogg)$/i.test(path)) return `<audio controls src="${esc(url)}"></audio>`;
+            if (/\.(mp4|mov|webm)$/i.test(path)) return `<video controls src="${esc(url)}"></video>`;
+            return `<a href="${esc(url)}" target="_blank" rel="noopener">📎 ${esc(path)}</a>`;
           }
           const hit = resolveLocal(notes, target);
           const label = t.alias || target.replace(/#\^?/, " › ");
@@ -151,13 +167,17 @@ export function renderMarkdown(md: string, vaultId: number, notes: NoteSummary[]
         const text = this.parser.parseInline(tokens);
         if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return `<a href="${esc(href)}"${title ? ` title="${esc(title)}"` : ""} target="_blank" rel="noopener noreferrer">${text}</a>`;
         if (href.startsWith("#")) return `<a href="${esc(href)}">${text}</a>`;
-        if (isAttachmentPath(href)) return `<a href="${esc(fileUrl(vaultId, safeDecode(href)))}" target="_blank" rel="noopener">${text}</a>`;
+        if (isAttachmentPath(href)) {
+          const url = fileOf(safeDecode(href));
+          return url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>` : `<span class="file-waiting">${text}</span>`;
+        }
         const hit = resolveLocal(notes, href);
         return `<a class="internal-link${hit ? "" : " unresolved"}" data-target="${esc(safeDecode(href))}" href="${hit ? `/v/${vaultId}/n/${hit.id}` : "#"}">${text}</a>`;
       },
       image({ href, title, text }: Tokens.Image) {
-        const src = /^([a-z]+:|\/\/)/i.test(href) ? href : fileUrl(vaultId, safeDecode(href));
-        return `<img src="${esc(src)}" alt="${esc(text)}"${title ? ` title="${esc(title)}"` : ""} loading="lazy">`;
+        const url = /^([a-z]+:|\/\/)/i.test(href) ? href : fileOf(safeDecode(href));
+        if (!url) return `<span class="file-waiting">${esc(text)}</span>`;
+        return `<img src="${esc(url)}" alt="${esc(text)}"${title ? ` title="${esc(title)}"` : ""} loading="lazy">`;
       },
       // A [[link]] alone in its paragraph may become a link card (F16 step 5), if its note's type
       // shows cards; the plain link stays inside as the fallback.

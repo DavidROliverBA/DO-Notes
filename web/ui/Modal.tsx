@@ -8,7 +8,8 @@
 // Escape and focus return. `returnFocus` can decline the return when the dialog's choice moves
 // focus somewhere new (opening a note).
 
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, type TouchEvent as ReactTouchEvent, useEffect, useRef } from "react";
+import { NARROW } from "../lib/useNarrow";
 import { Icon } from "./Icon";
 
 const stack: number[] = [];
@@ -76,6 +77,30 @@ export function Modal({
     };
   }, []);
 
+  // On a phone a dialog is a sheet from the bottom: pulling its heading down closes it, as
+  // sheets do everywhere else on the phone. Under 90px it springs back.
+  const pull = useRef<{ y: number; by: number } | null>(null);
+  const pullHandlers = {
+    onTouchStart: (e: ReactTouchEvent) => {
+      if (!matchMedia(NARROW).matches) return;
+      pull.current = { y: e.touches[0]!.clientY, by: 0 };
+      if (box.current) box.current.style.transition = "none";
+    },
+    onTouchMove: (e: ReactTouchEvent) => {
+      if (!pull.current || !box.current) return;
+      pull.current.by = Math.max(0, e.touches[0]!.clientY - pull.current.y);
+      box.current.style.transform = `translateY(${pull.current.by}px)`;
+    },
+    onTouchEnd: () => {
+      const by = pull.current?.by ?? 0;
+      pull.current = null;
+      if (!box.current) return;
+      box.current.style.transition = "";
+      box.current.style.transform = "";
+      if (by > 90) onClose();
+    },
+  };
+
   if (bare)
     return (
       <div className={`modal-backdrop${top ? " top" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -87,7 +112,7 @@ export function Modal({
   return (
     <div className={`modal-backdrop${top ? " top" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={box} className={`modal modal-${size}${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
-        <header>
+        <header {...pullHandlers}>
           <h2>{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="Close">
             <Icon name="x" />

@@ -29,6 +29,11 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         // So the web client knows it's in the Mac app (web/lib/iphoneApp.ts) and treats it as Safari.
         config.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15 CommonplaceMac/1.0"
         config.preferences.isElementFullscreenEnabled = true
+        // Apple's Writing Tools (Proofread, Rewrite) work in place in a note, as in Notes, rather
+        // than only in a panel. Grammarly's keyboard needs nothing here (docs/help/iphone.md).
+        if #available(macOS 15.0, *) { config.writingToolsBehavior = .complete }
+        // Apple Intelligence for an assistant (AI/AppleModel.swift, web/lib/appleModel.ts).
+        AppleModel.install(in: config)
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self

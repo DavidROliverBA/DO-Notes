@@ -12,12 +12,37 @@ const here = () => memory ?? location.pathname + location.search;
 export const currentPath = () => (memory ?? location.pathname).replace(/\?.*$/, "");
 export const currentSearch = () => (memory === null ? location.search : memory.includes("?") ? memory.slice(memory.indexOf("?")) : "");
 
+/** How many pages into the app this one is (0: where it was opened), kept in each history entry
+ *  so the phone's Back button knows whether there's anywhere to go back to. */
+const depth = (): number => (memory === null && typeof history.state?.cpDepth === "number" ? history.state.cpDepth : 0);
+
 export function navigate(path: string, replace = false) {
   if (path === here()) return;
   if (memory !== null) memory = path;
-  else if (replace) history.replaceState(null, "", path);
-  else history.pushState(null, "", path);
+  // An open drawer on a phone holds a history entry of its own (App: Back closes it); going
+  // somewhere from inside it takes that entry's place, so Back doesn't stop twice on one page.
+  else if (history.state?.cpDrawer) history.replaceState({ cpDepth: depth() + 1 }, "", path);
+  else if (replace) history.replaceState({ cpDepth: depth() }, "", path);
+  else history.pushState({ cpDepth: depth() + 1 }, "", path);
   window.dispatchEvent(new Event("cp:navigate"));
+}
+
+/** The history entry an open drawer holds: the same page, the same depth. */
+export const drawerState = () => ({ cpDrawer: true, cpDepth: depth() });
+
+/** Is there a page of the app to go back to? */
+export function useCanGoBack(): boolean {
+  const [can, setCan] = useState(() => depth() > 0);
+  useEffect(() => {
+    const on = () => setCan(depth() > 0);
+    window.addEventListener("popstate", on);
+    window.addEventListener("cp:navigate", on);
+    return () => {
+      window.removeEventListener("popstate", on);
+      window.removeEventListener("cp:navigate", on);
+    };
+  }, []);
+  return can;
 }
 
 /** Change the ?query without telling anyone (a page keeping its own state in the address). */
@@ -45,9 +70,11 @@ export type Route =
   | { page: "vault"; vaultId: number }
   | { page: "note"; vaultId: number; noteId: number }
   | { page: "graph"; vaultId: number }
+  | { page: "map"; vaultId: number }
   | { page: "type"; vaultId: number; name: string }
   | { page: "tasks"; vaultId: number }
   | { page: "journal"; vaultId: number }
+  | { page: "review"; vaultId: number }
   | { page: "changes"; vaultId: number };
 
 export function parseRoute(path: string): Route {
@@ -59,10 +86,14 @@ export function parseRoute(path: string): Route {
   if (m) return { page: "tasks", vaultId: Number(m[1]) };
   m = /^\/v\/(\d+)\/journal/.exec(path);
   if (m) return { page: "journal", vaultId: Number(m[1]) };
+  m = /^\/v\/(\d+)\/review/.exec(path);
+  if (m) return { page: "review", vaultId: Number(m[1]) };
   m = /^\/v\/(\d+)\/changes/.exec(path);
   if (m) return { page: "changes", vaultId: Number(m[1]) };
   m = /^\/v\/(\d+)\/graph/.exec(path);
   if (m) return { page: "graph", vaultId: Number(m[1]) };
+  m = /^\/v\/(\d+)\/map/.exec(path);
+  if (m) return { page: "map", vaultId: Number(m[1]) };
   m = /^\/v\/(\d+)/.exec(path);
   if (m) return { page: "vault", vaultId: Number(m[1]) };
   return { page: "home" };

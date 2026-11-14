@@ -111,7 +111,7 @@ flowchart TB
     Rooms["Live rooms<br/>one Y.Doc per open note<br/>(src/collab.ts)"]
     Events["Event bus → SSE<br/>(src/events.ts)"]
     Queue["Embedding queue<br/>(src/embed.ts)"]
-    Bundle["Client bundle<br/>(Bun bundles web/index.html)"]
+    Bundle["Client bundle<br/>(built at start-up, src/assets.ts)"]
   end
   Worker["Short-lived child process<br/>per photo (src/imageWorker.ts)"]
   PG[("Postgres 18<br/>pgvector, pg_trgm")]
@@ -126,8 +126,17 @@ flowchart TB
 
 - **One process does everything.** `src/server.ts` starts `Bun.serve` with the JSON API, the
   WebSocket for live editing, server-sent events, the MCP endpoint and published sites. Bun
-  bundles the React client straight from `web/index.html`, so there is no separate build step
-  (and `bun run dev` hot-reloads both halves).
+  bundles the React client straight from `web/index.html` in development, so there is no separate
+  build step (and `bun run dev` hot-reloads both halves). In production the server builds the
+  client itself, once, at start-up (`src/assets.ts`, `Bun.build` with code splitting and
+  minifying, in a short-lived process of its own (`src/buildClient.ts`) so the bundler's memory isn't kept, into a temporary folder read once and removed): the two rarely used libraries (the map's
+  layout engine and the emoji table) are split into their own files, every file's name carries a
+  hash of its contents, and each is compressed once to brotli and gzip. They are served from
+  `/assets/` with `Cache-Control: public, max-age=31536000, immutable`, an ETag (304 on a match)
+  and `Vary: Accept-Encoding`; the page itself stays `no-cache` and goes through the security
+  headers. A failed build stops the server. Large JSON API answers are compressed in `guard`
+  (`compressJson`); streams and downloads are not. The service worker serves `/assets/` from its
+  cache first, since those names never change meaning.
 - **Boot is idempotent.** `src/migrate.ts` applies `db/schema.sql` at every start. The schema is
   written only with `create … if not exists` and `add column if not exists`, so a deploy is just
   a restart. Boot then tidies Trash and old versions (again every six hours), and queues any
@@ -162,12 +171,12 @@ All server code is in `src/`. Most modules are small and own one concern.
 | **AI-XF** (F9) | `aixf.ts`, `aixfImport.ts`, `aixfId.ts`, `aixfCanon.ts` | Ids (`id:` in a note's properties, made once from its title), and a collection or folder out as an AI-XF bundle and back in (§7.11). `aixfCanon.ts` is the canonical form, vendored from Longview; `tools/ai-xf-validate.py` is the reference validator the tests run. |
 | **Live editing** | `collab.ts`, `events.ts` | Yjs rooms over the standard y-websocket protocol, with awareness (cursors). Debounced persistence; a write from outside the editor (`overwriteContent`) is saved at once, so it reads back straight away. A vault-level event bus streamed to browsers over SSE. |
 | **Search** | `search.ts`, `embed.ts` | Full-text search (title-weighted), trigram title search and pgvector similarity over heading-sized chunks, fused with Reciprocal Rank Fusion. Embedding runs in a debounced in-process queue. |
-| **Structure** | `types.ts`, `typeIndex.ts`, `relationships.ts`, `relationshipIndex.ts`, `vaultViews.ts`, `tour.ts` | Types defined as notes in `Types/`, type pages and relations, the kinds of relationship (a collection's own, in its `Relationships.md` table, then its types' relations, then AI-XF's core kinds) and a note's relationships both ways for the side panel (`relationsFrom`, `backlinksWithProperty`; changed in the browser by `web/lib/relations.ts`), tasks across the vault, unlinked mentions, bookmarks, and the first-run tour. |
+| **Structure** | `types.ts`, `typeIndex.ts`, `relationships.ts`, `relationshipIndex.ts`, `vaultViews.ts`, `tour.ts` | Types defined as notes in `Types/`, type pages and relations, the kinds of relationship (a collection's own, in its `Relationships.md` table, then its types' relations, then AI-XF's core kinds) and a note's relationships both ways for the side panel (`relationsFrom`, `backlinksWithProperty`; changed in the browser by `web/lib/relations.ts`), the explorer (F42: `explorer.ts` builds the file panel's tree from the graph's labelled links and each kind's Nests rule, shared with the browser; `web/lib/placing.ts` writes `part-of` when a note is dragged or placed; `hubs.ts` turns folders into hub notes, planned purely so the preview and the change agree, with a `restore_points` row that undoes it for 30 days; `map.ts` keeps the map's order and positions per note in `map_layout`, laid out in the browser by `web/lib/mapLayout.ts`, with ELK for Tidy; `partOfTree.ts` rebuilds folders from part-of for the zip export and a published site's page list, and writes each top-level box as a `.canvas`; `boardBoxes.ts` turns boards into boxes, with its own restore point), tasks across the vault, unlinked mentions, bookmarks, and the first-run tour. |
 | **Between vaults** | `between.ts` | Copy or move notes or a folder to another vault, with embedded files and missing type notes; a move carries history and sends the originals to Trash. Used by `POST /send` and the `copy_to_vault` tool. |
-| **Import / export** | `transfer.ts` | Import a zip or folder of Markdown files, export a vault or a note, and the streamed backup zip. Limits on size and entry counts guard against zip bombs. |
-| **Capture** | `capture.ts`, `weblinks.ts`, `images.ts`, `imageWorker.ts`, `imageMath.ts` | The iPhone share target. Weblink notes, and link cards for a web address on its own line (F28, `/linkcard`, cached a day in memory), come from an SSRF-guarded fetch, and photos are converted (HEIC to JPEG, shrunk, upright) in a child process. |
+| **Import / export** | `transfer.ts`, `importLinks.ts` | Import a zip or folder of Markdown files, export a vault or a note, and the streamed backup zip. Limits on size and entry counts guard against zip bombs. An imported note's links to files that don't resolve are pointed at the one uploaded file with that name (`importLinks.ts`). |
+| **Capture** | `capture.ts`, `weblinks.ts`, `article.ts`, `summaries.ts`, `recallImport.ts`, `review.ts`, `images.ts`, `imageWorker.ts`, `imageMath.ts` | The iPhone share target. Weblink notes, and link cards for a web address on its own line (F28, `/linkcard`, cached a day in memory), come from an SSRF-guarded fetch, and photos are converted (HEIC to JPEG, shrunk, upright) in a child process. |
 | **Journal** (F24) | `journal.ts`, `web/lib/journal.ts`, `JournalPage.tsx`, `JournalEntry.tsx` | Entries go into a day's daily note under `## Journal` as `### HH:MM`, in the person's home collection. The journal page and On this day read those sections back. Publish strips them (`stripHidden`), and `add_journal_entry` is a write tool with a preview. |
-| **AI** | `ai.ts`, `llm.ts`, `tools.ts`, `mcp.ts`, `oauth.ts`, `assistants.ts`, `prices.ts`, `secrets.ts`, `web.ts`, `connections.ts`, `outside.ts`, `presets.ts`, `mcpClient.ts` | Each tool is defined once in `tools.ts` (the web tools, in-app only, in `web.ts`; connected services' tools, in-app only, from `connections.ts` through `outside.ts`). `mcp.ts` serves the tools to agents over MCP; `oauth.ts` lets apps such as claude.ai sign in to it. `ai.ts` runs them in-process for the in-app assistant. `llm.ts` translates to each provider's format. `assistants.ts` holds sealed keys and daily £ limits. |
+| **AI** | `ai.ts`, `llm.ts`, `tools.ts`, `mcp.ts`, `oauth.ts`, `assistants.ts`, `prices.ts`, `secrets.ts`, `web.ts`, `connections.ts`, `outside.ts`, `presets.ts`, `mcpClient.ts` | Each tool is defined once in `tools.ts` (the web tools, in-app only, in `web.ts`; connected services' tools, in-app only, from `connections.ts` through `outside.ts`). `mcp.ts` serves the tools to agents over MCP, including the few marked `mcpOnly` (`add_attachment`), which the in-app assistant isn't offered; `oauth.ts` lets apps such as claude.ai sign in to it. `ai.ts` runs them in-process for the in-app assistant. `llm.ts` translates to each provider's format. `assistants.ts` holds sealed keys and daily £ limits. |
 | **Folder vaults** | `folderSync.ts`, `syncCore.ts` | On the Mac (F22): keep a vault in step with a folder under `FOLDERS_ROOT`, both ways, with merges and held clashes; file events plus a periodic rescan. `syncCore.ts` holds the file helpers it shares with GitHub vaults. |
 | **GitHub vaults** | `git.ts`, `github.ts`, `merge3.ts`, `gitAuto.ts`, `schedule.ts` | Copy in, track changes, push and open a PR, update from the base with a three-way merge, and cancel; send on a schedule, once idle, or straight to a branch (F19). Uses the REST API only. |
 | **Publishing** | `publish.ts` | Renders a snapshot of the chosen notes to HTML in `site_pages` and `site_files`, then serves `/p/<slug>/` from that snapshot. |
@@ -444,6 +453,17 @@ second token (`connections.send_enc`, sealed), checked to offer `save_url` when 
 the read connection, which still refuses any token that can change Longview; disconnecting
 Longview drops both.
 
+**Apple Intelligence** (provider `apple`) is the one assistant the server never calls. Its model
+runs in the iPhone and Mac apps, holds a few thousand tokens (too few for the tools, about 4,200
+on their own) and is too small to trust with changes, so its turn (`deviceTurn` in `ai.ts`) is
+read-only and has no loop: the server runs `search_notes` and `read_note` for the question, as
+the person, puts the open note, the best few notes and the conversation so far into a prompt
+sized to the device's model (`deviceTokens`, which the app reports), and ends the turn with
+`device: {instructions, prompt}`. The browser hands that to the app (`web/lib/appleModel.ts`),
+whose `AppleModel` (`ios/AI/AppleModel.swift`) runs it with Foundation Models and streams the
+answer back as `cp-apple-model` events; it accepts messages only from the server's own pages.
+The answer joins the conversation like any reply. No key, no cost, nothing in `ai_usage`.
+
 ### 7.5 GitHub vaults
 
 A vault can be a copy of a repository, or of one folder in it. The workflow is a branch and a
@@ -507,6 +527,19 @@ the token's inbox note, through `overwriteContent`:
 
 - A shared URL becomes a Weblink note, from a fetch with an 8 s timeout, a size limit, at most 3
   redirects, and no private or metadata addresses (checked again at every redirect).
+- The page's article (`article.ts`) goes under `## Article`: Readability on a linkedom DOM, then
+  Turndown to Markdown; no HTML survives, and DO Notes' own syntax in it (`#tags`, `[[links]]`,
+  `%%`, `==`) is escaped. The clipper sends its copy of the page (`html`, up to 5 MB), which wins
+  over a fetch, so signed-in pages work. Pictures go through the same guarded fetch (40 at most,
+  20 s, 40 MB) into `attachments/weblinks/<title>/`. `publish.ts` leaves the section off sites,
+  known by its source line.
+- `summaries.ts` summarises a saved article with the person's chosen assistant (`users.summarise_with`)
+  after the note is written, in the background; the reply is parsed as JSON and written as plain
+  Markdown above `## Notes`. `review.ts` keeps when each person next sees each saved article (`article_reviews`, per
+  person like bookmarks; 1–240 day intervals, ten new a day) and asks their assistant for a quiz.
+  `recallImport.ts` reads the person's Recall connection
+  (`filter_by_metadata`, `fetch`) and writes each card as a Weblink, keyed by `recall_id`, so a run
+  stopped by a restart carries on when run again.
 - A photo is converted in a child process, which returns the decoder's memory to the system
   when it exits.
 
@@ -680,7 +713,7 @@ shared in `ios/Shared/` (`AppConfig`, `TokenStore`, `TokenKeeper`, `Capture`, `S
 | MCP sign-in (OAuth) | OAuth 2.1, authorization code with PKCE (S256 only), as the MCP spec asks. Anyone may register a client, so the consent page names the app and the address it returns to, and says to allow only apps you've just added; registered return addresses must be https, http on loopback, or an app's own reverse-domain scheme, and must match exactly (loopback: any port). A problem with the client or its return address is shown on the page, never redirected. Codes last five minutes and work once; access tokens an hour; refresh tokens rotate on use; only hashes are stored. A sign-in is an ordinary `api_tokens` row, so revoking it in Connections ends it at once. Unused registrations go after a day and are capped. | `oauth.ts`, `tokens.ts`, `web/components/OAuthConsent.tsx` |
 | Secrets at rest | People's AI keys and GitHub tokens are sealed with AES-256-GCM under a key derived from `SECRETS_KEY`. They are never returned to the browser (only the last four characters are shown) and never included in backups. | `secrets.ts`, `assistants.ts` |
 | XSS in the app | Rendered markdown goes through DOMPurify; dataviewjs code runs only in a sandboxed, opaque-origin frame with no network (`src/sandbox.ts`), and what it drew for a published page is cut down to a few tags and attributes on the server; Dataview results are built from escaped values and sanitised Markdown, and never run a note's code; Mermaid runs in strict mode, its SVG is sanitised and shadow-rooted, and a note's `%%{init}%%` can't add CSS. Attachments are served with `nosniff` and a sandboxing CSP, so an uploaded SVG can't run script. | `web/lib/render.ts`, `api.ts` |
-| Security headers | The app's page has a CSP: scripts only from the bundle's own files (`'unsafe-inline'` only in development, for Bun's dev script), inline styles (React, CodeMirror), images from `https:` (remote images in notes), connections to itself and its own ws/wss. Nothing may frame it (`frame-ancestors 'none'`, `X-Frame-Options`). Every app response has `nosniff`, `Referrer-Policy: same-origin` (a remote image never learns which note it's in) and, when the cookie is `Secure`, HSTS. Bun's HTML-bundle route takes no headers, so the bundle is mounted at a random private path and `"/*"` serves its HTML with them. | `server.ts` |
+| Security headers | The app's page has a CSP: scripts only from the bundle's own files (`'unsafe-inline'` only in development, for Bun's dev script), inline styles (React, CodeMirror), images from `https:` (remote images in notes), connections to itself and its own ws/wss. Nothing may frame it (`frame-ancestors 'none'`, `X-Frame-Options`). Every app response has `nosniff`, `Referrer-Policy: same-origin` (a remote image never learns which note it's in) and, when the cookie is `Secure`, HSTS. Bun's HTML-bundle route takes no headers, so in development the bundle is mounted at a random private path and `"/*"` serves its HTML with them; in production `"/*"` serves the page built at start-up, its files coming from `/assets/` (`script-src 'self'` covers them). | `server.ts` |
 | XSS on sites | Pages are rendered on the server with a tag allow-list and no attributes, and served with a no-script, sandboxed CSP. | `publish.ts` |
 | SSRF | Weblink fetches, link cards and the assistant's `read_web_page` allow only http(s) on the standard ports and refuse private, loopback, link-local and metadata addresses, re-checked at every redirect. Assistants' base URLs can't be local in production unless `ALLOW_LOCAL_AI` is set, and are resolved and checked again at every call. Both connect to the address that was checked (Host header and TLS server name set to the name, so the certificate is checked as usual), never to a second lookup, so DNS rebinding can't get past the check. | `egress.ts`, `weblinks.ts`, `llm.ts`, `assistants.ts` |
 | Resource abuse | Limits on note size (5 MB), file and upload size (25 MB), zip entries and expanded size, WebSocket messages (16 MB), tool-loop steps, and image megapixels. A daily £ limit per assistant. | `storage.ts`, `transfer.ts`, `ai.ts`, `imageWorker.ts` |
@@ -714,7 +747,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | **Diff into the CRDT; never rebuild it from text.** | Rebuilding gives a document with a new history, and Yjs would duplicate text when an offline client merged its old one. | Writes from outside the editor are a little more involved (`ydoc.ts`). A regression test guards this. |
 | **Postgres for everything** (notes, files, vectors, sessions, snapshots). | One thing to back up, restore and reason about; pgvector and full-text search sit beside the data, so there's no index to keep in sync. | Files are kept in the database, so the storage guard matters. Photos are shrunk before they're stored. |
 | **A single instance with in-memory rooms.** | Live editing needs every editor of a note on the same document. One process avoids a pub/sub layer and keeps the hosting cost to about $13 a month. | No horizontal scaling, and a restart reconnects live sessions. Moving rooms to a shared store is the path if that's ever needed. |
-| **No build step** (Bun bundles `web/index.html`). | One command runs everything, and dev and production run the same code path. | The project is tied to Bun's bundler. |
+| **No build step** (Bun bundles `web/index.html`; production builds it at start-up). | One command runs everything, with no build artefact to deploy or keep in step. | The project is tied to Bun's bundler, and start-up does the build (about a second). |
 | **A board is a note holding JSON Canvas, edited as Y.Maps** (F11). | It gets live editing, offline, versions, Trash, sync and moving between collections from the note paths, and stays a plain `.canvas` other editors open. | Every note path has to know a board's text is JSON (`isCanvasPath`), and the same card moved by two people at once keeps the last move. |
 | **AI-XF typed links are made from relation properties at export, and back at import** (F9). | One way to write a relation in Commonplace (decided 2026-10-12), and bundles that round-trip with Longview. | A link's extra fields (`note`, `state`) keep the `links` key for that note, so it then has both. |
 | **Types are notes** (`Types/Person.md`) and views are `.base` files. | Everything stays plain, portable markdown. | A type's schema is only as strict as its frontmatter. |

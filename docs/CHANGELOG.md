@@ -4,6 +4,396 @@ What's been finished, newest first, with the date and the release or commit. Wha
 [BACKLOG.md](BACKLOG.md); finished designs are in [design/](design/). Releases on GitHub carry the
 same notes.
 
+- **2026-11-14** — **Longview's address is a setting** (`LONGVIEW_MCP_URL`, `src/settings.ts`,
+  `src/presets.ts`): the Longview connection no longer has one server's address written into it.
+  Set, it's filled in when someone connects Longview; unset, they type it. Connections already
+  made keep the address they were made with.
+
+- **2026-11-14** — **The phone review, the rest** (release v0.0.79; the iPhone app needs a new build
+  for the keyboard and text size). Checked in the simulator without an on-screen keyboard; the
+  keyboard itself is still to be tried on a real iPhone.
+  - **The iPhone app keeps the page above the keyboard itself** (`ios/App/WebViewController.swift`):
+    the web view ends where the keyboard begins and moves with it, so the page is simply shorter
+    while you type, and the web client no longer works the keyboard's height out from the visual
+    viewport there (`web/main.tsx`). `commonplace://keyboard/web` (or `/native`) switches it off
+    or on at the next start, without a new build.
+  - **The system's text size** (Settings → Display & Brightness → Text Size) makes the app's text
+    bigger, up to a fifth, with the page laid out again to fit.
+  - **The note's header slides away as a transform.** It lies over the top of the note, whose
+    text starts below it by padding, so tucking it away lays nothing out again.
+  - **Block previews follow typing.** Typing in a line of prose moves the properties, tables,
+    diagrams and cards along with the text instead of walking the whole note at every key.
+  - **The file tree isn't drawn behind a closed drawer** on a phone, and rows off screen cost no
+    layout.
+  - **Back**, at the bottom left, when there's a page of the app to go back to; **pull down** on
+    a list page (home, a type, Tasks, Journal, Review, Changes) to fetch it again; **swipe a
+    task** on the Tasks page to tick it.
+  - **In the properties and in code the keyboard doesn't capitalise or correct:** the text box
+    itself says so while the cursor is there (iOS goes by the box, when the keyboard comes up).
+  - `bun scripts/ios-keyboard.ts` runs `ios/Tests/UI/KeyboardTests.swift` on the simulator.
+
+- **2026-11-14** — **The phone review: typing, speed and reach on the iPhone** (release v0.0.78).
+  Found by reviewing the app as it runs on a phone; none of it has been tried on a real iPhone yet.
+  - **Typing:**
+    - **Zooming no longer squeezes the app.** The app is sized to the visual viewport, which
+      shrinks when the page is zoomed, so a pinch (or iOS zooming for a small text box) folded the
+      whole app into the top of the screen. It now goes by the viewport times its scale
+      (`web/main.tsx`), every box is 16px on a touch screen so iOS doesn't zoom for one, and a
+      double tap no longer zooms (`web/styles/touch.css`).
+    - **Smart punctuation is put back where a machine reads the text.** The iPhone keyboard's em
+      dash for `--` and curly quotes stay in prose, and are straightened in the properties, on a
+      line of hyphens (`---`), in code, web addresses and `[[links]]`
+      (`web/lib/plainPunctuation.ts`). Property names and lists aren't capitalised or corrected.
+    - **The bar above the keyboard** gains **Indent** and **Outdent** (there's no Tab key) and
+      **Hide keyboard**, fixed at its right end while the keyboard is up. **[[ ]]** and **#** open
+      their pickers, as typing them does.
+    - **The first tap works on a slow connection.** A note could be typed in only once its details
+      had arrived; the collection's role already says whether you may.
+    - **A tap on a link in the line you're writing puts the cursor there** instead of opening it.
+    - **Less work at each keystroke.** The note's text reaches the rest of the app when typing
+      pauses; block previews are redrawn only when the cursor goes into or out of one; the header
+      tucking away no longer renders the whole app; your own saves no longer refetch every list
+      between sentences, and a list that comes back unchanged redraws nothing.
+  - **Reach:**
+    - **New** sits above **Find** at the bottom right: New note, Today's note, Journal, Review,
+      Tasks.
+    - **Back closes an open drawer** (the swipe from the left edge, in the app), and so does a
+      swipe the way it came in.
+    - **Sheets pull down to close**, and are as tall as the keyboard leaves, so their heading
+      stays on screen.
+    - **Review's answers stay at the bottom of the screen**; pages end clear of the find button.
+    - **Bigger targets:** task boxes, the file tree's + and ⋯, toasts, chips and plain buttons.
+    - **A phone on its side keeps the phone layout**, clear of the notch.
+  - The side panel behind a closed drawer isn't drawn, so it fetches nothing; the collections are
+    asked for alongside the session at start-up.
+
+- **2026-11-14** — **A faster client in production** (`src/assets.ts`, `src/server.ts`, `web/sw.js`):
+  - **Built once at start-up:** in production the server builds the client itself (`Bun.build`,
+    split and minified, in a short-lived process of its own, into a temporary folder that is read
+    once and removed, so it works with the image's read-only app folder and the bundler's memory
+    isn't kept: the server runs in about 200 MB where it took about 450). The
+    emoji table and the map's layout engine are split out and download only when used, so the
+    first script is about 2.1 MB rather than 3.9 MB in one piece. A failed build stops the server.
+  - **Cached and compressed:** the files are served from `/assets/` with hashed names,
+    `Cache-Control: immutable` for a year, an ETag (304 when it matches) and brotli or gzip chosen
+    by the browser, compressed once at start-up (the first script is about 650 KB as brotli). The
+    page stays `no-cache` with its security headers. Development is unchanged.
+  - **API answers:** JSON over 1 KB is gzipped or brotli-compressed when the browser accepts it;
+    the event stream, downloads and sockets are left alone.
+  - **Service worker:** `/assets/` files come from its cache first and are fetched only on a
+    miss; the lazily loaded ones are stored with the page so they work offline, and files a new
+    page no longer uses are dropped when it installs and after each deploy. Nothing is rewritten
+    if it hasn't changed.
+  - **Tests:** `test/clientBundle.test.ts` starts a production server on its own port and database
+    (`commonplace_build`).
+
+- **2026-11-13** — **Review of saved articles, and the clipper in Safari on the iPhone** (release v0.0.77;
+  `src/review.ts`, `web/components/ReviewPage.tsx`, `ios/project.yml` → `SafariClipperIOS`):
+  - **Review** (file panel, or ⌘K → Review saved articles): Weblink notes with a saved article come
+    back at 1, 3, 7, 14, 30, 60, 120 and 240 days as you press **Remembered**; **Again** brings one
+    back tomorrow and **Stop** takes it out. Ten new articles join a day, newest first. A card
+    shows the note's Summary and key points (or the page's description), and opens the note;
+    **Quiz me** asks your assistant (the one chosen for saved articles) for three questions with
+    answers, folded away. When each comes back is per person (`article_reviews`), like bookmarks:
+    nothing is written into the notes, and viewers can review too.
+  - **The clipper on the iPhone:** the iPhone app carries the same Safari extension as the Mac,
+    with the app's capture token from its app group's keychain, so there's nothing to set. Safari
+    on the iPhone has no right-click menu, so the extension sets one up only where there is one;
+    the popup (Save page, Save selection) is the way in. Built and signed for a phone; the apps
+    need rebuilding (both, from the same commit) to carry it.
+  - **Shared with summaries:** `askAssistant` in `src/summaries.ts` is the one call to a
+    person's assistant about an article, for summaries and quizzes.
+  - **Tests:** unit tests for the intervals, cards and quiz replies; e2e for the day's new
+    articles (ten, articles only), Remembered, Again, Stop, a card's summary, a quiz from the fake
+    provider, and other people refused.
+
+- **2026-11-13** — **Journey import and a journal reminder** (F24; release v0.0.76;
+  `src/dayone.ts`, `src/reminders.ts`, `ios/Shared/Reminders.swift`):
+  - **Import from Journey:** the journal's import takes Journey's ZIP export as well as Day One's,
+    and tells them apart itself. Each entry goes to its day's daily note at the time it was
+    written in its own time zone, its HTML as Markdown (no HTML kept), its tags as #tags and its
+    photos stored under `attachments/Journey`, after its words. A second import adds nothing.
+    The button on the journal page is now **Import a journal**.
+  - **A reminder to write:** Settings → Account → Reminders → **Remind me to write in my
+    journal**, at a time you choose (21:00 unless changed). It comes with the task reminders to
+    the iPhone and Mac apps, which schedule it on the device for the next seven days; a day that
+    already has an entry is left out. Tapping it opens a new entry (`/v/<home>/journal?write=1`);
+    it offers Remind me in an hour, not Done. It works with task reminders off.
+  - **The apps:** `Reminder` gains `kind` and `link`; a list from an older server still decodes.
+    The apps need rebuilding for the journal reminder (both, from the same commit).
+  - **Tests:** unit tests for Journey entries and zips; e2e for a Journey import (times, HTML,
+    an older Markdown entry, a photo, a second import) and for the journal reminder (off, on, its
+    time, a written day skipped, independent of task reminders); a Swift test that both kinds
+    decode.
+
+- **2026-11-13** — **Summaries of saved articles, and cards brought in from Recall**
+  (release v0.0.75; `src/summaries.ts`, `src/recallImport.ts`, `web/lib/summaries.ts`,
+  `web/lib/recallImport.ts`):
+  - **Summaries:** choose an assistant in Settings → Account → **Saved articles**, and each article
+    you save gets a `## Summary` above your Notes: a few sentences, the key points and tags, using
+    the collection's own tags where they fit. Without one chosen, ⋯ → Add → **Summarise article**
+    (or ⌘K) asks which assistant to use; running it again replaces the summary (history keeps the
+    old one). Only the article goes to the provider, never your notes; it's your assistant, so
+    its key, price and daily limit apply, and the call is in its usage. The reply is read as JSON
+    and written as plain text, so a page can't make it add links. The reply's shape is asked for
+    again after the article, since a model with a short context (a small local one) cuts the
+    start: checked with Gemma 4 E4B through the Mac gateway (16 s for a 6,800-word post).
+  - **Bring in cards from Recall** (⌘K, in a collection you can edit): through your Recall
+    connection, every card (or those saved since a date) becomes a Weblink note in Weblinks/: its
+    source, the day you saved it, Recall's tag paths as nested tags (`technology/ai/agents`), your
+    notes and Recall's summaries (highlights kept) under `## Notes`, and the article or transcript
+    under `## Article`, so it stays off published sites. Links to Recall's own cards become plain
+    words, and pictures stay links. It's counted first ("Bring in 2,140 cards from Recall?"), runs
+    on the server one card at a time, and skips cards already brought in and pages already saved,
+    so running it again carries on, or picks up new cards.
+  - **Tests:** unit tests for summaries (what's sent, reading replies, where the summary goes)
+    and for cards as notes; e2e for automatic and on-request summaries (with the fake provider:
+    tags reused and cleaned, notes never sent, a bad reply changing nothing, editors only) and for
+    the import (counting, paging, a long card in two pages, a page already saved, a second run,
+    no Recall connected).
+
+- **2026-11-13** — **Whole articles in Weblink notes** (read-later, after Recall; release v0.0.74;
+  `src/article.ts`, `src/weblinks.ts`, `clipper/clip.js`):
+  - **A saved page keeps its article,** not just its link: under `## Article`, after your
+    `## Notes`, as Markdown, with its headings, lists, tables, quotes and code, the source line
+    (author, published date, the day it was saved, a link to the original) and its pictures stored
+    in `attachments/weblinks/<title>/`. The note gains `author`, `published`, `words` and
+    `reading time`, so it can be searched, linked and found by meaning like anything else.
+  - **How:** Mozilla's Readability (Firefox's Reader View) finds the article, on a server-side DOM
+    (linkedom), and Turndown writes it as Markdown. Nothing of the page's HTML is kept, and its
+    `#hashtags`, `[[brackets]]`, `%%` and `==` stay plain text, so a saved page can't add tags,
+    links or hidden text to the collection. A page that's mostly links (a home page, a news
+    index) stays a plain Weblink.
+  - **The clipper sends the page as you see it** (signed in, after its scripts ran, lazy pictures
+    loaded), so members' and paywalled pages you can read are kept too. Links shared from the
+    iPhone or saved with ⌘K → Save a web link are fetched by the server, public pages only.
+  - **A link saved before gets its article** the next time it's clipped, once.
+  - **Pictures:** up to 40 per article, four at a time, within 20 seconds and 40 MB, through the
+    same guarded fetch as weblinks; any that don't arrive stay a link to the picture.
+  - **Published sites and shared links leave a saved article out** (someone else's words), as
+    they do the journal. A `## Article` heading you write yourself still shows.
+  - **Tests:** 10 unit tests (`test/article.test.ts`) and 2 e2e (a server-fetched article with its
+    pictures; the clipper's copy of a page the server can't reach, and filling in an older
+    Weblink). Checked against real pages: a 6,800-word blog post, Wikipedia and martinfowler.com
+    kept whole in about a second each; the BBC's technology index stayed a plain link.
+
+- **2026-11-10** — **Interface fixes** (review items 11–17):
+  - **The connection dot says when it isn't live:** "Offline", or "Connecting" if that lasts.
+  - **On the iPhone a note's properties start folded** to one line ("4 properties · Show"); Show
+    keeps them open until the note is closed.
+  - **The title isn't shown twice.** A first heading that is just the note's name is hidden under
+    the title in Live Preview and reading view; Source shows it, and it reappears once it no longer
+    matches the name.
+  - **The iPhone's format bar puts Undo, Redo and Heading first,** and its right edge fades while
+    there are more buttons to scroll to.
+  - **The view buttons say Edit, Source, Split and Read** instead of four look-alike icons.
+  - **The side panel's graph shows relationship names only for the note under the pointer,** so
+    they no longer sit on the notes' names.
+  - **The README's picture and the help's pictures are retaken** (the window title says DO Notes).
+  - **The cursor at the end of a heading sits by its text,** not after the fold chevron.
+
+- **2026-11-10** — **Editor tidy-ups** (review items 22 and 25):
+  - **Keyboard users are told how to leave a note.** Tab indents, so reaching the note by keyboard
+    shows "Tab indents · Esc, then Tab, leaves the note", and after Escape, "Tab now leaves the
+    note"; screen readers hear the same as the text box's description. The shortcuts page lists it.
+  - **Typing no longer re-renders the whole app.** The note's outline goes to the side panel only
+    when its headings change, not at every keystroke.
+
+- **2026-11-10** — **Collaboration fixes** (review items 23, 24 and 26):
+  - **A table cell someone else changes while you type in it keeps both.** Leaving the cell used
+    to write your text over theirs. Now the cell is outlined as soon as they change it, and leaving
+    it keeps theirs, then yours (`theirs / yours`), with a toast; a cell only you changed is written
+    as before (`settleCell`, `web/lib/tableModel.ts`).
+  - **Typewriter scrolling follows only your own typing and moves.** A collaborator's edits arrive
+    through the sync and no longer recentre your view.
+  - **One live connection per open note.** The note's socket and its copy on the device were made
+    inside a `useMemo`, which React may run again or throw away, leaving a connection open. They now
+    come from `web/lib/liveSession.ts`, which hands the same session back for the same note and
+    closes any made for a render that never reached the screen.
+
+- **2026-11-10** — **Tests run on every pull request** (review items 18, 19 and the standalone hang):
+  - **CI** (`.github/workflows/test.yml`): typecheck, `bun test`, `test:ui` and `test:standalone` on
+    Linux with the same pgvector database as `docker-compose.yml`.
+  - **The browser suites press the platform's shortcut key** (`test/ui/keys.ts`: ⌘ on a Mac,
+    Ctrl elsewhere), and `test/ui/chrome.ts` finds Chrome on Linux.
+  - **⌘K could highlight a row that wasn't there.** "Date" and "Today's date" shared the id
+    `insert.date`, which the palette uses as its row key, so stale rows stayed in the list and the
+    highlight could land on one: the standalone template test hung on it now and then. "Today's
+    date" is `insert.today`, and a test fails on any repeated command id.
+  - **Fold arrows appear once the note is read.** On a slow device the headings' › could be
+    missing until the cursor moved: they were drawn before the parser finished and not again when
+    it did.
+  - **A resting mouse no longer takes the highlight** in ⌘K, the quick switcher and other lists:
+    it follows the pointer only when the pointer moves.
+
+- **2026-11-09** — **Editor review fixes** (found by driving the editor in a browser; each has a
+  test in `test/editing.test.ts` or `test/ui/editor.ui.ts`):
+  - **A to-do inside a quote or callout ticks in the note.** Its box used to tick on screen while
+    the text stayed `[ ]`: the click looked for the list mark at the line's start, which `>`
+    defeats. The box is now found in the text (`taskMarkerAt`, `web/lib/editing.ts`), and a box
+    never flips on its own, so a viewer's click no longer shows a tick the note doesn't have.
+  - **A link in Live Preview opens only web, email and phone addresses.** `[x](javascript:…)`
+    reached `window.open`; reading view already dropped it and the page's policy stops it running,
+    but the editor shouldn't ask. Other schemes stay as words (`openableHref`).
+  - **A range pasted from a spreadsheet becomes a table again.** Excel and Word put a picture of
+    what was copied beside its text, and the picture won: the note got `![[… .png]]`. When a paste
+    has both text and real HTML, the text is what's meant (`pasteMeansText`); a screenshot, a
+    picture from a web page and a file from a folder are still pictures.
+  - **The phone's format bar toggles.** Bold and Italic wrapped again on a second tap
+    (`****bold****`); they now use the same toggle as ⌘B. Task, List and Heading swap the line's
+    markup instead of adding to it (`- [ ] - item`), and the same button again takes it off.
+  - **`#include` in a code block isn't a tag.** Tags are marked in prose only.
+  - **The `@` list asks for the collection's people once,** not at every letter (kept for half a
+    minute), and knows who's signed in from the app rather than a value kept for the page's life.
+  - **A picture still uploading when its note is left isn't lost without a word:** a toast says
+    it was saved and offers its link to copy.
+  - **A note isn't editable until its details say what you may do.** With a copy on the device
+    the text arrived first, so a viewer could type words the server would never take. The
+    editor's methods that change text (insert, wrap, replace, block markup, pictures) also refuse
+    on a read-only note themselves, rather than relying on the command list.
+  - **The connection dot has a name** for screen readers, not only a colour and a tooltip.
+- **2026-11-07** — **Properties fit a narrow note column:** in a small window with both panels
+  open, or on the smallest iPhones, the properties box cut names and dates off mid-word
+  ("attende", "30/11/202"). When the box is narrow (a container query, `web/styles/editor.css`),
+  each name now has its own line with its × and the value takes the full width below; at any
+  width a long name ends in "…", with the whole name as its tooltip and in full when editing.
+  `bun run screens` has a shot of it (`10e-narrow-properties`, laptop and phone).
+- **2026-11-07** — **`./` and `../` pictures everywhere a note is shown:** Live Preview already
+  sent the note's path with picture links; now the reading view (also before the note's details
+  arrive), board cards (a text card from the board's folder, a note card from that note's),
+  journal entries (from their day's note), the assistant's replies (from the open note), `cover:`
+  pictures and the standalone file's preview do too. Until the path is known, a relative picture
+  or file link waits as plain words (`noteFileUrl`, `web/lib/render.ts`) rather than asking for a
+  file that 404s.
+- **2026-11-07** — **The standalone file shows pictures again:** since picture links carry the
+  note's path (`&from=` on the file route), the standalone file read that as part of the picture's
+  name, found nothing and left every picture blank (and `bun run test:standalone` failed 23 of 24,
+  the rest following the first). It now reads the link's query properly and resolves the picture
+  with the same `resolveFile` as the server, so `./` and `../` pictures work there too.
+- **2026-11-07** — **The phone's note header stays put when a note reopens:** a note reopening
+  at its last place (or its lines settling) scrolled the note far enough to tuck the header away,
+  so on a phone the Files button was off the top of the screen. Only the person's own scrolling
+  (a swipe, the wheel, the keys, typing) now tucks it away; the app's scrolling never does. This
+  is what stopped `bun run screens` on the phone after `10b-typed-note`; the script also takes
+  out the `/` it types for the slash-menu shot, which had been piling up at the end of the note.
+- **2026-11-07** — **Publish to Medium:** **⋯** → **Share & export** → **Publish to Medium…** (also
+  in ⌘K). Medium's API is closed to new writers, so this goes through its "Import a story": a
+  dialog (`web/components/MediumDialog.tsx`) first lists what Medium would lose from the note
+  (tables, headings below two levels, Mermaid and Dataview blocks, embedded notes and files,
+  callouts, pictures that aren't JPG/PNG/GIF, over 25 MB or narrower than 1192 px, read from their
+  headers; `src/medium.ts`, `GET /api/vaults/:v/notes/:id/medium`), then shares the note by link
+  in a Medium form (the share route with `medium: true`: the note's top two heading levels as h2
+  and h3, deeper ones bold, no "Shared from" line), copies the page's link and opens Medium's
+  import page. The story's address is saved as the `medium_url` property, and the dialog says
+  when a note is already on Medium. Every shared page (F38) now uses the `title` and `subtitle`
+  properties, shows `cover_image` (or `cover`) first, gives pictures and files absolute addresses,
+  and carries a canonical link and Open Graph details (`og:title`, `og:description`, `og:image`,
+  `article:published_time` from the `date` or `created` property, else when the note was made).
+- **2026-11-07** — **The note's ⋯ menu in groups:** the flat list of 30-odd items is now the
+  things you do most (Bookmark, Comment…, Follow, Version history), then four groups that open as
+  submenus (**Add**, **Share & export**, **Organise**, **Floe**), then Move to Trash, with lines
+  between. A group shows only what applies to the note; an empty one goes and a group of one shows
+  its item directly. The shared `Menu` (`web/ui/Menu.tsx`) gained separators and one level of
+  submenus: on a laptop a flyout beside its row (hover after a moment, with a forgiving diagonal
+  path; click, Enter or → opens it, ← or Escape goes back; it flips side and stays in the window),
+  on a phone the sheet's list replaced by the group with **‹ Back**. The order lives in
+  `NOTE_MENU` (`web/lib/commands.ts`), shaped by `shapeMenu`.
+- **2026-11-07** — **Share a note by link over MCP:** a new tool, `share_note`, does what Share does in
+  the app (F38): a read-only snapshot page of one note and the pictures it shows, at an unguessable
+  link, returned in full. Sharing again updates the page at the same link; `stop: true` takes it down.
+  Agents over MCP only, never the in-app assistant. Snapwell uses it to share captures.
+- **2026-11-07** — **Relative picture and file links show in the app:** a link starting with `./`
+  or `../` (`![](./diagrams/01.png)`, `![](../attachments/x.png)` in a note inside a folder) showed
+  nothing in the editor or reading view, although published sites found the file. The file route
+  (`GET /api/vaults/:v/files`) now takes the linking note's path (`from`) and picks the file with
+  the same `resolveFile` that Publish uses: relative to the note's folder (never above the top),
+  the exact path, then the shortest path ending with it. Live Preview, reading view, note embeds
+  and link previews send it; candidates are only the collection's own attachments.
+- **2026-11-07** — **Pictures for agents, and imports that find pictures by name:** a new MCP
+  tool, `add_attachment`, stores a picture or file sent as base64, through the same code as a
+  pasted picture (25 MB, the same file types, photos shrunk, write access needed), and returns
+  its path and the Markdown to embed it, so an agent can publish a note with diagrams in one go:
+  pictures first, then the note. Importing Markdown now points a link to a picture that isn't
+  where it says at the one uploaded file with that name (`src/importLinks.ts`); links that
+  already resolve are untouched, a name shared by several files is reported, and the report says
+  how many links were matched.
+  Also closed a gap: an editor's upload could create or replace the collection's site settings
+  (`publish.json`) or AI-XF manifest; uploads now refuse both, which only an owner sets in Settings.
+- **2026-11-05** — **Apple Intelligence as an assistant:** in the iPhone and Mac apps, an
+  assistant can use the model built into the device (Foundation Models): free, no key, and notes
+  go to no AI company. Read-only: the server searches for the question and gives the open note and
+  the best few notes to the model on the device, which answers with links, streaming. Settings →
+  AI assistants → Apple; Test runs on the device. In a browser it says to open the app. Tested
+  first with `fm` on macOS 27 (see the article draft): the on-device window can't hold the tools.
+- **2026-11-05** — **The assistant above the keyboard on the iPhone:** the side panel and the files
+  drawer are now as tall as the part of the screen the keyboard leaves, as the rest of the app
+  is, so the assistant's message box is no longer hidden under the keyboard.
+- **2026-11-04** — **The first line is easier to tap on the iPhone:** the space above a note's
+  first line is now part of the text rather than the scroller, so a tap there puts the cursor on
+  the first line (the iPhone leaves taps to Safari, which places no cursor outside the text).
+- **2026-11-04** — **The Mac app to give away, without TestFlight:** `ios/mac-release.sh` signs
+  it with the team's Developer ID, has Apple notarise it through the Xcode sign-in, and zips it;
+  anyone can open it without a Gatekeeper warning. It builds outside `~/Documents`, whose iCloud
+  file attributes break the signature. No automatic updates yet.
+- **2026-11-02** — **Writing Tools and Grammarly on the iPhone and Mac:** the apps' web views
+  turn on Apple's Writing Tools in full (`writingToolsBehavior = .complete`, iOS 18 and macOS 15),
+  so Proofread and Rewrite change a note in place; the iPhone help says how to use the Grammarly
+  Keyboard in the app (its Safari extension doesn't run in apps, and its SDK closed in 2024), and
+  to use Source mode if a fix lands beside hidden Markdown.
+- **2026-11-02** — **Boards to boxes; the map replaces boards** (F42 step 7, so F42 is done):
+  Settings → This collection → **Turn boards into boxes…** (owners) previews, then makes each
+  board a box: note cards become part of it, board cards boxes inside it, groups boxes, text,
+  link and picture cards new notes (a Weblink for a link), labelled arrows relationships of their
+  kind (new kinds added), others *Relates to*, and the cards' places the box's order and its
+  Arrange-off positions; boards go to Trash and **Put the boards back** undoes it for 30 days. The
+  zip export of a collection placed by relationships writes each top-level box as a `.canvas`
+  (marked, so importing it back doesn't make the box twice); importing a `.canvas` there makes a
+  box. **New board** has gone from ⌘K (existing boards still open), the side panel has an **In**
+  list of a note's places, and the Boards help page is now *Boards and the map*
+  (`src/boardBoxes.ts`).
+- **2026-11-02** — **The map takes over from boards** (F42 step 6): **Open as map** shows one box
+  and what's in it (`?box=`); moves on the map reach everyone with it open (the `map.changed`
+  event), and moves made offline wait on the device and go when it's back; **Relationships
+  here** lists every place and line as a sentence; ⌘K → **Relate to…** and **Tidy from here**
+  (the notes joined to one, laid out to its right); a small map in the corner on a laptop.
+- **2026-11-02** — **The folder view retires** (F42 step 5): a collection whose folders became hub
+  notes shows only Relationships in the file panel (no Folders switch, no New folder); the others
+  keep the switch until they're converted, and **Put the folders back** brings it back.
+  Templates have a lens of their own.
+- **2026-11-02** — **Exports, import and websites from part-of** (F42 step 4): in a collection
+  placed by relationships, **Download collection (.zip)** rebuilds folders from each note's first
+  part-of chain (a hub becomes `Kitchen/Kitchen.md`), an import turns the folders it brings into
+  hub notes, so a round trip comes back the same, and a published site's page list nests pages
+  under the page they're part of (`src/partOfTree.ts`). Collections that mirror real files, and
+  AI-XF bundles, keep their paths.
+- **2026-11-02** — **The map** (F42 step 3): ⌘K → **The map**, or the map button beside
+  Relationships. The explorer's tree as areas: a note holding notes is a box round them, a note
+  in two places is drawn in its first with **+1** and a line to the other, and other
+  relationships are lines told apart by pattern and end mark (curved, straight or right angles;
+  each kind on or off). **Arrange** on (boxes lay out what they hold, the rest slide aside as you
+  drag) or off (things stay where they're dropped); **⇶ Tidy** lays it out as Floe does (ELK).
+  Drag into a box to put a note there (part-of), ⌥ to add a place, the tray to take it out, hold
+  over a note to open it as a box; ⇧-click and **Group**; drag from ○ to relate two notes. Order
+  and positions are kept per collection (`map_layout`), not in the notes. Explorer and map select
+  together; on a phone the map is pan and pinch. Help: *The map*.
+- **2026-11-02** — **Folders to hub notes** (F42 step 2): Settings → This collection → **Use
+  relationships instead of folders…** (owners) shows every hub, move and rename first, then turns
+  each folder into a hub note (the folder's own `X/X.md` or `index.md` when it has one), gives
+  every note in it `part-of`, nests folders as hubs, and moves notes to the top level with unique
+  names (*Overview (Kitchen)*), fixing links. Types, daily notes, the Inbox, Templates,
+  attachments and board folders stay; GitHub and Mac folder collections keep their files where
+  they are. A restore point undoes it for 30 days (**Put the folders back**), keeping edits made
+  since. The file panel then opens in Relationships, and **+** in the explorer makes a note under
+  another (`src/hubs.ts`, `web/components/FolderHubs.tsx`).
+- **2026-11-02** — **The explorer** (F42 step 1): the file panel's tree can show notes by their
+  **relationships** instead of folders (a Folders / Relationships switch, remembered per
+  collection). The note that names another sits under it, grouped by kind with Parts first;
+  `has-part` nests the other way, symmetric kinds don't nest, and any property that links a note
+  places it; a note under two things shows in both (*also under …*), rings stop at ↺. Lenses for
+  daily notes, the Inbox and loose notes. Drag a note onto another to put it under it (writes
+  `part-of`), ⌥ to add a place, onto the empty space to take it out, all with Undo; ⌘K →
+  **Place under…** does it from the keyboard. `Relationships.md` can have a Nests column. Help:
+  *Placing notes*.
 - **2026-11-02** — **Landscapes from Floe, kept up to date** (F41): with Floe connected, ⌘K →
   **Bring in a landscape from Floe…** puts a landscape in a folder (`Architecture/<landscape>`),
   with the types it needs and an overview note holding its diagrams. **Update from Floe** (⋯)

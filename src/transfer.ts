@@ -9,14 +9,20 @@ import { strFromU8, strToU8, unzipSync, Zip, ZipDeflate, ZipPassThrough, zipSync
 import { HttpError } from "./auth";
 import { sql } from "./db";
 import { emit } from "./events";
-import { isAttachmentPath, normalisePath, parseFrontmatter, SITE_SETTINGS } from "./markdown";
+import { AIXF_MANIFEST, isAttachmentPath, normalisePath, parseFrontmatter, SITE_SETTINGS } from "./markdown";
+import { type FileIndex, indexFiles, relinkByName } from "./importLinks";
 import { isTypePath, STARTERS, starterNeeds, starterNote, typeOf, TYPES_FOLDER } from "./types";
 import { isNotePath } from "./syncCore";
 import { type BundleImport, isBundle, MANIFEST as BUNDLE_MANIFEST, readBundle } from "./aixfImport";
 import { addKinds } from "./relationshipIndex";
 import { RELATIONSHIPS_NOTE } from "./relationships";
-import { createNote, findByPath, freeNotePath, overwriteContent } from "./notes";
+import { createNote, deleteNote, findByPath, freeNotePath, overwriteContent } from "./notes";
 import { assertRoom } from "./storage";
+import { applyHubPlan, previewHubs } from "./hubs";
+import { boxCanvases, foldersFromPartOf } from "./partOfTree";
+import { convertBoards } from "./boardBoxes";
+import { isCanvasPath, parseCanvas } from "./canvas";
+import { getLayout } from "./map";
 
 export type ConflictMode = "overwrite" | "skip" | "keep-both";
 
@@ -30,6 +36,14 @@ export interface ImportReport {
   aixf?: BundleImport;
   /** Starter types added because imported notes said they were one (`type: system`). */
   typesAdded?: string[];
+  /** Folders it brought that became hub notes, in a collection placed by relationships (F42). */
+  hubs?: number;
+  /** Boards it brought that became boxes on the map (F42 step 7). */
+  boxes?: number;
+  /** Links to files that didn't find theirs, pointed at the one uploaded file with that name. */
+  linksMatched: number;
+  /** Links left as they were because several uploaded files have that name. */
+  ambiguous: { path: string; link: string }[];
 }
 
 const MAX_ATTACHMENT = 25 * 1024 * 1024;
@@ -57,6 +71,9 @@ export async function saveAttachment(vaultId: number, userId: number, file: File
   if (file.size > MAX_FILE_BYTES) throw new HttpError(413, "Files are limited to 25 MB");
   await assertRoom(file.size);
   let path = normalisePath(`${folder}/${file.name || "pasted.png"}`, null);
+  // Site settings and the AI-XF manifest are files too, but only an owner may set them (in
+  // Settings, or by an owner's import). An upload must never create or replace them.
+  if (path === SITE_SETTINGS || path === AIXF_MANIFEST) throw new HttpError(400, `${path} can only be changed in Settings`);
   if (!isAttachmentPath(path)) throw new HttpError(400, "That file type isn't supported");
   for (let i = 1; (await sql`select 1 from attachments where vault_id = ${vaultId} and path = ${path}`).length; i++) {
     path = path.replace(/( \d+)?(\.[^.]+)$/, ` ${i}$2`);
@@ -92,6 +109,9 @@ export async function importFiles(
   /** Only an owner may change the site settings (publish.json) this way, as in Settings. */
   owner = true,
 ): Promise<ImportReport> {
+  // The boards here already, so an import into a collection placed by relationships (F42 step 7)
+  // can turn only the ones it brings into boxes.
+  const boardsBefore = new Set((await sql`select id from notes where vault_id = ${vaultId} and path ilike '%.canvas'`).map((r) => Number(r.id)));
   // Expand zips in place.
   const tooBig: string[] = [];
   const dirs: string[] = []; // zip directory entries, so empty folders survive a round trip
@@ -127,7 +147,7 @@ export async function importFiles(
   if (root) items = items.map((f) => ({ ...f, path: f.path.slice(root.length + 1) }));
   const prefix = intoFolder.trim() ? normalisePath(intoFolder, null) + "/" : "";
 
-  const report: ImportReport = { created: 0, updated: 0, skipped: 0, attachments: 0, errors: tooBig.map((path) => ({ path, error: "too large to import" })) };
+  const report: ImportReport = { created: 0, updated: 0, skipped: 0, attachments: 0, linksMatched: 0, ambiguous: [], errors: tooBig.map((path) => ({ path, error: "too large to import" })) };
   // An AI-XF bundle (F9): typed links become relation properties; the manifest is kept as the
   // collection's own if it has none; the vocabularies were only for the trip.
   const bundle = isBundle(items) ? readBundle(items, prefix) : null;
@@ -141,6 +161,10 @@ export async function importFiles(
   }
   let done = 0;
   const typesNamed = new Set<string>();
+  // Files before notes, so a note's links can be matched to where its pictures were stored.
+  items = [...items.filter((f) => !isNotePath(f.path)), ...items.filter((f) => isNotePath(f.path))];
+  const uploaded: string[] = [];
+  let fileIndex: FileIndex | null = null;
   for (const f of items) {
     // A big import grows the tables many times over while it runs; refresh Postgres's statistics
     // as it goes, or the plans made when the vault was nearly empty (scans) make it quadratic.
@@ -151,10 +175,17 @@ export async function importFiles(
         // Some editors write CRLF on Windows and sometimes a BOM; store clean LF text.
         if (f.data.byteLength > MAX_NOTE) throw new Error("larger than 5 MB");
         const text = strFromU8(f.data).replace(/^﻿/, "").replace(/\r\n/g, "\n");
-        const content = bundle ? bundle.convert(f.path, text) : text;
+        const converted = bundle ? bundle.convert(f.path, text) : text;
+        fileIndex ??= indexFiles((await sql`select path from attachments where vault_id = ${vaultId}`).map((r) => r.path as string), uploaded);
+        const relinked = relinkByName(converted, path, fileIndex);
+        const content = relinked.content;
         const named = typeOf(parseFrontmatter(content).data);
         if (named) typesNamed.add(named.toLowerCase());
         const existing = await findByPath(vaultId, path);
+        if (!existing || mode !== "skip") {
+          report.linksMatched += relinked.matched;
+          for (const link of relinked.ambiguous) report.ambiguous.push({ path, link });
+        }
         if (!existing) {
           await createNote(vaultId, userId, path, content);
           report.created++;
@@ -175,6 +206,7 @@ export async function importFiles(
         if (await taken(path)) {
           if (mode === "skip") {
             report.skipped++;
+            if (path !== SITE_SETTINGS && path !== AIXF_MANIFEST) uploaded.push(path);
             continue;
           }
           if (mode === "keep-both") {
@@ -187,6 +219,7 @@ export async function importFiles(
           values (${vaultId}, ${path}, ${mimeFor(path)}, ${f.data.byteLength}, ${f.data}, ${userId})
           on conflict (vault_id, path) do update set data = excluded.data, size = excluded.size, mime = excluded.mime`;
         report.attachments++;
+        if (path !== SITE_SETTINGS && path !== AIXF_MANIFEST) uploaded.push(path);
       } else {
         report.skipped++;
       }
@@ -229,6 +262,28 @@ export async function importFiles(
   if (folders.length) {
     await sql`insert into folders ${sql(folders.map((path) => ({ vault_id: vaultId, path })))} on conflict do nothing`;
   }
+  // A collection placed by relationships (F42) turns the folders an import brings into hub notes,
+  // as its own were: so an export of it comes back as it went.
+  const [v] = await sql`select relationships_at from vaults where id = ${vaultId}`;
+  if (v?.relationships_at) {
+    // A board an export made from a box (marked so) is left out, since its notes say already where
+    // they belong; other boards it brought become boxes (F42 step 7), after the folders are hubs.
+    const fresh = (await sql`select id, path, content from notes where vault_id = ${vaultId} and path ilike '%.canvas'`).filter((r) => !boardsBefore.has(Number(r.id)) && isCanvasPath(r.path));
+    const convert = new Set<number>();
+    for (const b of fresh) {
+      const box = (parseCanvas(b.content)?.extra.commonplace as { box?: unknown } | undefined)?.box;
+      if (typeof box === "string") await deleteNote(vaultId, Number(b.id), userId);
+      else convert.add(Number(b.id));
+    }
+    const plan = await previewHubs(vaultId);
+    if (plan.hubs.length) {
+      const before = await sql<{ id: number; path: string }[]>`select id, path from notes where vault_id = ${vaultId}`;
+      await applyHubPlan(vaultId, userId, plan, before.map((n) => ({ id: Number(n.id), path: n.path })));
+      if (plan.flatten) await sql`delete from folders where vault_id = ${vaultId} and lower(path) in ${sql(plan.hubs.map((h) => h.folder.toLowerCase()))}`;
+      report.hubs = plan.hubs.length;
+    }
+    if (convert.size) report.boxes = (await convertBoards(vaultId, userId, false, convert)).boxes;
+  }
   emit(vaultId, { type: "vault.changed" });
   return report;
 }
@@ -266,7 +321,7 @@ export async function addNamedStarters(vaultId: number, userId: number, named: S
 
 /** The whole vault (or one folder of it) as a zip of plain, portable Markdown. */
 export async function exportZip(vaultId: number, folder?: string): Promise<Uint8Array> {
-  const tree = await exportTree(vaultId, folder);
+  const tree = await exportTree(vaultId, folder, true);
   // Comments (L3) go beside the notes, in a dot-folder other editors (and an import here) leave alone.
   const prefix = folder ? normalisePath(folder, null) + "/" : "";
   const commented = await sql`select distinct n.id, n.path, n.title from comments c join notes n on n.id = c.note_id where n.vault_id = ${vaultId} and n.path like ${prefix.replace(/[%_\\]/g, "\\$&") + "%"}`;
@@ -274,14 +329,24 @@ export async function exportZip(vaultId: number, folder?: string): Promise<Uint8
   return zipTree(tree);
 }
 
-/** A vault (or one folder) as {zip path: bytes}: notes as markdown, files, empty folders as "dir/". */
-export async function exportTree(vaultId: number, folder?: string): Promise<Record<string, Uint8Array>> {
+/** A vault (or one folder) as {zip path: bytes}: notes as markdown, files, empty folders as "dir/".
+ *  With `byPartOf`, a whole collection placed by relationships (F42) has its folders rebuilt from
+ *  part-of, for other editors (the zip download; never a folder or repo that mirrors the files). */
+export async function exportTree(vaultId: number, folder?: string, byPartOf = false): Promise<Record<string, Uint8Array>> {
   const prefix = folder ? normalisePath(folder, null) + "/" : "";
   const like = prefix.replace(/[%_\\]/g, "\\$&") + "%";
-  const notes = await sql`select path, content from notes where vault_id = ${vaultId} and path like ${like}`;
+  const notes = await sql`select id, path, title, content from notes where vault_id = ${vaultId} and path like ${like}`;
   const atts = await sql`select path, data from attachments where vault_id = ${vaultId} and path like ${like}`;
   const tree: Record<string, Uint8Array> = {};
-  for (const n of notes) tree[n.path.slice(prefix.length)] = strToU8(n.content);
+  const [v] = byPartOf && !folder ? await sql`select relationships_at, exists(select 1 from vault_git g where g.vault_id = ${vaultId}) or exists(select 1 from vault_folder f where f.vault_id = ${vaultId}) as mirrors from vaults where id = ${vaultId}` : [];
+  const placed = v?.relationships_at && !v.mirrors ? foldersFromPartOf(notes.map((n) => ({ id: Number(n.id), path: n.path, title: n.title, content: n.content }))) : null;
+  for (const n of notes) tree[(placed?.get(Number(n.id)) ?? n.path).slice(prefix.length)] = strToU8(n.content);
+  // And each top-level box as a board, so it still opens as one in Obsidian (F42 step 7).
+  if (placed) {
+    const saved = new Map((await getLayout(vaultId)).map((l) => [l.note, { ord: l.ord, x: l.x, y: l.y }]));
+    const boards = boxCanvases(notes.map((n) => ({ id: Number(n.id), path: n.path, title: n.title, content: n.content })), placed, saved);
+    for (const [name, json] of Object.entries(boards)) if (!tree[name]) tree[name] = strToU8(json);
+  }
   for (const a of atts) tree[a.path.slice(prefix.length)] = new Uint8Array(a.data);
   // Stored folders become zip directory entries, so empty ones reach other Markdown editors too.
   const dirs = await sql`select path from folders where vault_id = ${vaultId} and path like ${like}`;

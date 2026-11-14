@@ -43,8 +43,9 @@ builds. Each step is kept to its first useful slice, and the ones marked *design
 
 **Phase 1 — Reach: the apps in hands**
 1. **TestFlight (S, L8)** — the iPhone and Mac apps install from an invitation and update
-   themselves, so the family can have them too. David creates the App Store Connect record (a unique
-   name: **DO Notes**) after the trademark search (item 13).
+   themselves, so the family can have them too. David creates the App Store Connect record with a
+   name of its own, such as *DO Notes by David Oliver* (the home screen still says DO Notes;
+   "DoNotes" is taken, item 13), bundle id `com.davidroliver.commonplace`; then `ios/testflight.sh`.
 2. ~~**F35 Reminders for dated tasks**~~ — done 2026-11-01 (see `docs/design/F35.md`): the biggest everyday gap: a task with a
    date tells you on the day, on the iPhone and the Mac. Builds the notification channel that F39
    reuses.
@@ -75,17 +76,20 @@ builds. Each step is kept to its first useful slice, and the ones marked *design
 12. ~~**Siri: Open a note and Ask DO Notes**~~ — done 2026-11-02 (both open the app: `/find` and `/ask`).
 13. ~~**Settle the name before version 1**~~ — decided 2026-11-02: **DO Notes** (David Oliver's
     initials; "Skein" was hard to say), shown everywhere people look; a work edition would get
-    its own name. Code names stay `commonplace`, and the ball-of-thread icon stays. Still to do:
-    a UK IPO and USPTO search (classes 9 and 42) before the App Store Connect record. A first web
-    check found no app or trademark called "DO Notes" (nearest: ToDoNote, a Korean to-do app;
-    DocNotes, a 2021 US filing).
+    its own name. Code names stay `commonplace`, and the ball-of-thread icon stays. **Trademark
+    check, 2026-11-02** (a first look, not legal clearance): no live mark for DO NOTES, DONOTES or
+    DO NOTE in classes 9 or 42 in the US listings; the UK register (which includes EU-derived and
+    international marks) has only "Do you Note?" (UK00913228416, class 9, dead). Dead: IFTTT's DO
+    NOTE (US, classes 9 and 42, abandoned 2016). In use but not registered: **DoNotes: AI Note
+    Taking app** (Vybe Tech, App Store) and "DoNote" in Focus Studios' Echo AI. Fine for a free,
+    open-source project and TestFlight; a public App Store release would need another listing
+    name. Still to run: the UK register for `DONOTES` and `DONOTE`.
 
 **Phase 5 — Place notes by relationships**
-14. **F42 Map and explorer (L, design first: `docs/design/F42.md`)** — retire folders: an
-    explorer built from relationships, a stable map of areas, folders converted to hub notes,
-    exports rebuilt from `part-of`; the map **replaces boards** (F11), which convert into boxes
-    and still export as `.canvas`. Decided 2026-11-02 after the clickable mockup
-    (`docs/design/F42-mockup.html`); waiting for David's go.
+14. ~~**F42 Map and explorer**~~ — done 2026-11-02, all seven steps (`docs/design/F42.md`, CHANGELOG):
+    the explorer, folders to hub notes, the map, exports from part-of, the folder view retired,
+    the map taking over from boards, and boards turned into boxes. Follow-ups are under
+    **Ideas** (*The map and explorer, next*).
 
 **Waiting until there's a reason:** the rest of F20 (once real collections show what repeats);
 F18 steps 3–4 (themes and extras for published sites); imports from Notion, Apple Notes and
@@ -351,8 +355,9 @@ Capacitor decided against, below) and **Tauri** for macOS and Windows.
 3. **Desktop app (M):** the Mac app is built (2026-11-01), as a native Swift app instead of
    Tauri (`ios/Mac/`, sharing the iPhone app's code; see the CHANGELOG): windows and tabs,
    menus, Settings for the server (cloud, kit or another), open at login, a share extension.
-   **Still to do:** dragging files onto the Dock icon, a signed and notarised build to give to others, and
-   Windows (Tauri, if ever).
+   **Still to do:** dragging files onto the Dock icon, and Windows (Tauri, if ever). A signed
+   and notarised build to give to others was done 2026-11-04 (`ios/mac-release.sh`); it doesn't
+   update itself yet.
 4. **Device tokens (S):** the app makes and drops its own capture token ("iPhone app") at sign-in
    and sign-out; still to do, a full-scope device token if the app ever needs to work without
    the web's cookie.
@@ -375,7 +380,24 @@ One line each. Promote to **Next** with a "done when".
 
 - **Boards, next (F11):** drag a note from the file panel onto a board; a board tool for agents
   (add cards and arrows, not raw JSON); boards in the standalone file; boards on published sites.
+  Mostly overtaken by the map (F42), which replaces boards: check each against the map first.
+- **The map and explorer, next (F42; `docs/design/F42.md`):**
+  - **Open a note beside the map (M):** the design's click-to-open-beside, so the map stays in
+    view; today a note opens in place of the map.
+  - **Others' selections on the map (S):** live moves sync since step 6, but not what someone
+    else has picked up or selected, as boards showed.
+  - **Arrange the map on the iPhone (M):** it's pinch-and-pan, view only; press and hold to move
+    a note or a box, as the design says.
+  - **The explorer in the standalone file (M):** the same relationship tree and lenses, from
+    the same data (`src/explorer.ts` is already shared).
+  - **New board for collections not yet converted (S):** it went from ⌘K for every collection;
+    decide whether those still placed by folders keep it until they turn boards into boxes.
+  - **The design's last check (S):** convert the Testbed collection (vault 26) on the Mac kit
+    and export it; the export should give back the folders it started with.
 
+- **Apple Intelligence, next (after the first slice, 2026-11-05):** tools through Swift's `Tool`
+  protocol (search as it goes, not only before); Private Cloud Compute (32k tokens, needs Apple's
+  entitlement) for the full assistant; Siri answering with it without opening the app.
 - **Hover preview on the iPhone (S):** a long press or a Preview button in the link's Open ↗
   bubble (release 2 did laptops).
 - **Editor usability, later (each needs a design first):** image alignment and captions (no
@@ -389,7 +411,7 @@ One line each. Promote to **Next** with a "done when".
 
 - The assistant's web, next: another search provider (or the provider's own search for Anthropic and OpenAI), PDFs, and a remembered globe setting per assistant
 - Three editions, as Longview has: the private repo (**DO Notes**, personal, deployed, with
-  backups) feeds the public one (`commonplace-md`, a snapshot per release, MIT licensed, not a
+  backups) feeds the public one (`DO-Notes`, a snapshot per release, MIT licensed, not a
   commercial product), which a work edition could start from in its own repository, with its own sign-in and hosting. Nothing from the work edition comes back.
 - Folder and tag colours in the sidebar, stored per vault (other editors keep these in plugin
   settings, not in notes; see F10)

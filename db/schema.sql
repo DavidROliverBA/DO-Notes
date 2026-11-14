@@ -637,6 +637,10 @@ create table if not exists shared_notes (
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()
 );
+-- Publish to Medium: the page is drawn for Medium's importer (two heading sizes, no "Shared from"
+-- line), and what it says about itself (subtitle, description, picture, date) for link previews.
+alter table shared_notes add column if not exists medium boolean not null default false;
+alter table shared_notes add column if not exists meta jsonb not null default '{}'::jsonb;
 create table if not exists shared_note_files (
   share_id  bigint not null references shared_notes(id) on delete cascade,
   path      text not null,
@@ -709,3 +713,54 @@ create index if not exists recovery_codes_user on recovery_codes(user_id);
 -- sealed, beside the read-only connection and used only for save_url.
 alter table connections add column if not exists send_enc text;
 alter table connections add column if not exists send_hint text;
+
+-- Folders to hub notes (F42 step 2, src/hubs.ts): a collection placed by relationships instead of
+-- folders, and a restore point taken before each conversion (every note's path and text, and the
+-- stored folders), so it can be undone for 30 days.
+alter table vaults add column if not exists relationships_at timestamptz;
+create table if not exists restore_points (
+  id          bigserial primary key,
+  vault_id    bigint not null references vaults(id) on delete cascade,
+  kind        text not null,
+  data        jsonb not null,
+  created_by  bigint references users(id) on delete set null,
+  created_at  timestamptz not null default now(),
+  undone_at   timestamptz
+);
+create index if not exists restore_points_vault on restore_points(vault_id, created_at desc);
+
+-- The map (F42 step 3, src/map.ts): where each note sits, as view state (not in the Markdown):
+-- its order in the box it's in (Arrange on) and where it was put (Arrange off).
+create table if not exists map_layout (
+  vault_id    bigint not null references vaults(id) on delete cascade,
+  note_id     bigint not null references notes(id) on delete cascade,
+  ord         double precision,
+  x           double precision,
+  y           double precision,
+  updated_at  timestamptz not null default now(),
+  primary key (vault_id, note_id)
+);
+
+-- Summaries of saved articles (src/summaries.ts): the assistant that summarises a Weblink's article
+-- as it's saved, or none. The person's own assistant, so their key, price and daily limit apply.
+alter table users add column if not exists summarise_with bigint references user_assistants(id) on delete set null;
+
+-- A daily nudge to write in the journal (F24): sent with the task reminders to the apps, which
+-- schedule it on the device. Off until the person turns it on in Settings → Account.
+alter table users add column if not exists journal_reminder_on boolean not null default false;
+alter table users add column if not exists journal_reminder_time text not null default '21:00';
+
+-- Review of saved articles (src/review.ts): when each person next sees each Weblink with an
+-- article, after Recall's spaced repetition. Per person, like bookmarks; no row = not seen yet.
+create table if not exists article_reviews (
+  user_id     bigint not null references users(id) on delete cascade,
+  vault_id    bigint not null references vaults(id) on delete cascade,
+  note_id     bigint not null references notes(id) on delete cascade,
+  step        int not null default 0,
+  due         date not null,
+  stopped     boolean not null default false,
+  created_at  timestamptz not null default now(),
+  reviewed_at timestamptz not null default now(),
+  primary key (user_id, note_id)
+);
+create index if not exists article_reviews_due on article_reviews (user_id, vault_id, due) where not stopped;

@@ -8,9 +8,10 @@
 // do from there right now).
 
 import { api } from "./api";
+import { appleModel, generate } from "./appleModel";
 import { available, currentCtx } from "./commands";
 
-export type Provider = "anthropic" | "openai" | "relaxai" | "compatible";
+export type Provider = "anthropic" | "openai" | "relaxai" | "compatible" | "apple";
 export interface Assistant {
   id: number;
   name: string;
@@ -253,7 +254,16 @@ export class Conversation {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ assistantId: this.assistant.id, vaultId, noteId, messages: this.messages, resolved, clientTools: clientTools(), web: this.web && this.assistant.web }),
+        body: JSON.stringify({
+          assistantId: this.assistant.id,
+          vaultId,
+          noteId,
+          messages: this.messages,
+          resolved,
+          clientTools: clientTools(),
+          web: this.web && this.assistant.web,
+          deviceTokens: this.assistant.provider === "apple" ? appleModel().contextSize : undefined,
+        }),
         signal: abort.signal,
       });
     } catch {
@@ -272,6 +282,7 @@ export class Conversation {
       cap: number | null;
       stopped?: string;
       notice?: string;
+      device?: { instructions: string; prompt: string };
     } | null = null;
     try {
       for await (const e of events(res)) {
@@ -294,6 +305,7 @@ export class Conversation {
       return this.fail("The connection dropped before the assistant finished.");
     }
     if (!end) return this.fail(abort.signal.aborted ? "" : "The assistant stopped without finishing.");
+    if (end.device) return this.onDevice(end.messages, end.device, abort.signal);
     this.messages = end.messages;
     const u = end.usage;
     this.usage = { input: this.usage.input + u.input + u.cacheRead + u.cacheWrite, output: this.usage.output + u.output };
@@ -323,6 +335,34 @@ export class Conversation {
     this.status = this.pending.length ? "waiting" : "idle";
     this.changed();
   }
+  /** Apple Intelligence: the server found the notes and wrote the prompt; the device's model
+   *  answers it here, streaming in like any other reply. */
+  private async onDevice(messages: Msg[], device: { instructions: string; prompt: string }, signal: AbortSignal) {
+    this.messages = messages;
+    this.live = this.live.filter((x) => x.kind === "tool");
+    const shown = { kind: "text" as const, text: "" };
+    this.live.push(shown);
+    this.changed();
+    let text: string;
+    try {
+      text = await generate(
+        device.instructions,
+        device.prompt,
+        (t) => {
+          shown.text = t;
+          this.changed();
+        },
+        signal,
+      );
+    } catch (e) {
+      return this.fail(signal.aborted ? "" : e instanceof Error ? e.message : "Apple Intelligence couldn't answer");
+    }
+    this.messages = [...this.messages, { role: "assistant", text, calls: [] }];
+    this.live = [];
+    this.status = "idle";
+    this.changed();
+  }
+
   private fail(message: string) {
     this.status = message ? "error" : "idle";
     this.error = message;

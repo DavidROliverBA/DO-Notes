@@ -2,7 +2,7 @@
 // by due date (📅 2026-10-12, in the common Tasks format).
 // Ticking one here ticks it in its note, merged with whoever is typing there.
 
-import { useEffect, useMemo, useState } from "react";
+import { type TouchEvent as ReactTouchEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api, type NoteSummary, type Vault } from "../lib/api";
 import { navigate, noteUrl } from "../lib/router";
 import { formatDate } from "../lib/templates";
@@ -85,6 +85,32 @@ export function TasksPage(p: Props) {
   };
   const openCount = (tasks ?? []).filter((t) => !t.done).length;
 
+  // On a touch screen, a quick swipe along a task ticks it (or unticks it), as in Reminders.
+  // Not from the screen's left edge: that swipe is Back.
+  const swiping = useRef<{ x: number; y: number; at: number; li: HTMLElement } | null>(null);
+  const swipe = {
+    start: (e: ReactTouchEvent) => {
+      const li = (e.target as Element).closest<HTMLElement>("li[data-task]");
+      const t = e.touches[0]!;
+      swiping.current = li && canWrite && t.clientX > 32 ? { x: t.clientX, y: t.clientY, at: performance.now(), li } : null;
+    },
+    move: (e: ReactTouchEvent) => {
+      const s = swiping.current;
+      if (!s) return;
+      const dx = e.touches[0]!.clientX - s.x;
+      const dy = e.touches[0]!.clientY - s.y;
+      s.li.classList.toggle("swiping", Math.abs(dx) > 40 && Math.abs(dx) > 2 * Math.abs(dy));
+    },
+    end: (e: ReactTouchEvent) => {
+      const s = swiping.current;
+      swiping.current = null;
+      if (!s) return;
+      const went = s.li.classList.contains("swiping") && performance.now() - s.at < 600 && e.type === "touchend";
+      s.li.classList.remove("swiping");
+      const t = went ? tasks?.find((x) => `${x.noteId}:${x.line}` === s.li.dataset.task) : null;
+      if (t) void tick(t);
+    },
+  };
   return (
     <div className="tasks-page">
       <header className="note-header">
@@ -132,9 +158,9 @@ export function TasksPage(p: Props) {
                 )}{" "}
                 <span className="count">{g.list.length}</span>
               </h3>
-              <ul className="task-list">
+              <ul className="task-list" onTouchStart={swipe.start} onTouchMove={swipe.move} onTouchEnd={swipe.end} onTouchCancel={swipe.end}>
                 {g.list.map((t) => (
-                  <li key={`${t.noteId}:${t.line}`} className={t.done ? "done" : ""}>
+                  <li key={`${t.noteId}:${t.line}`} className={t.done ? "done" : ""} data-task={`${t.noteId}:${t.line}`}>
                     <input type="checkbox" checked={t.done} disabled={!canWrite} onChange={() => void tick(t)} aria-label={t.text} />
                     <span className="task-text">{t.text.replace(/📅\s*\d{4}-\d{2}-\d{2}/u, "").trim()}</span>
                     {t.due && <span className={`due${!t.done && t.due < today() ? " overdue" : ""}`}>{formatDate(new Date(`${t.due}T12:00:00`), "D MMM")}</span>}

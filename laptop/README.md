@@ -90,6 +90,19 @@ Run every command in this guide in the **Ubuntu** window, not PowerShell. DO Not
 
 Podman works too: you need `podman compose` working, and a `podman machine` running on Mac and Windows. `commonplace.sh` uses Podman automatically when Docker isn't installed, or you can set `COMMONPLACE_ENGINE=podman` (see [Optional settings](#optional-settings)).
 
+### Apple container instead of Docker (Mac with Apple silicon)
+
+On macOS 26 or later you can skip Docker and use Apple's own [`container`](https://github.com/apple/container) tool, which has no Compose, so it uses `laptop/container.sh` instead of `commonplace.sh`:
+
+```bash
+cd laptop
+./container.sh build              # build the app image
+./container.sh install-launchd    # start the database and DO Notes now and at every login
+./container.sh status             # http://localhost:8070
+```
+
+Your `.env` (with `SECRETS_KEY`) is read the same way. Moving from Docker: back up the `commonplace-laptop-data` volume first (a `tar` of it), then `./container.sh restore <file>.tgz` before `install-launchd`. Logs are in `~/Library/Logs/donotes-laptop/`; `./container.sh uninstall-launchd` stops both and keeps your data.
+
 ## Step 2: Get DO Notes
 
 ### From source
@@ -100,7 +113,7 @@ Clone DO Notes into a **plain folder that isn't synced to the cloud**:
 
 ```bash
 mkdir -p ~/src && cd ~/src
-git clone https://github.com/DavidROliverBA/commonplace-md.git commonplace
+git clone https://github.com/DavidROliverBA/DO-Notes.git commonplace
 cd commonplace/laptop
 ```
 

@@ -1,0 +1,49 @@
+/* Review of saved articles (web/components/ReviewPage.tsx). */
+.review-body {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+.review-card h2 {
+  margin: 0.25rem 0 0.75rem;
+  font-size: 1.35rem;
+  line-height: 1.3;
+}
+.review-card h2 .link {
+  font: inherit;
+  text-align: left;
+  padding: 0;
+}
+.review-card p,
+.review-card li {
+  line-height: 1.55;
+}
+.review-count {
+  margin: 0;
+  font-size: 0.85rem;
+}
+.review-quiz {
+  margin: 1rem 0;
+  padding-left: 1.25rem;
+}
+.review-quiz details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.review-quiz details p {
+  margin: 0.4rem 0 0.8rem;
+}
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 1.5rem;
+}
+.review-actions .spacer {
+  flex: 1;
+}
+.review-done {
+  text-align: center;
+  padding-top: 3rem;
+}

@@ -56,7 +56,7 @@ export function protectedResource(req: Request) {
     scopes_supported: [...SCOPES],
     bearer_methods_supported: ["header"],
     resource_name: "DO Notes",
-    resource_documentation: "https://github.com/DavidROliverBA/commonplace-md/blob/main/docs/MCP.md",
+    resource_documentation: "https://github.com/DavidROliverBA/DO-Notes/blob/main/docs/MCP.md",
   };
 }
 

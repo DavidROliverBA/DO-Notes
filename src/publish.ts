@@ -12,6 +12,7 @@
 // over the published notes only; what it drew comes back with Publish and is cleaned here.
 // Links between pages are relative, so the same snapshot can later be served at a custom domain.
 
+import { firstParents } from "./partOfTree";
 import { randomBytes } from "node:crypto";
 import { Marked, type Tokens } from "marked";
 import { z } from "zod";
@@ -20,10 +21,11 @@ import { hiloColour } from "../web/lib/colours";
 import { HttpError, isSecure, type User } from "./auth";
 import { sql } from "./db";
 import { codeBlockHtml } from "./codeHighlight";
-import { countWords, extractLinks, extractTags, findWikiLinks, headings, isAttachmentPath, maskCode, normalisePath, parseFrontmatter, plainInline, readingMinutes, sectionRange, SITE_SETTINGS } from "./markdown";
+import { countWords, extractLinks, extractTags, findWikiLinks, headings, isAttachmentPath, maskCode, normalisePath, parseFrontmatter, plainInline, readingMinutes, resolveFile, sectionRange, SITE_SETTINGS } from "./markdown";
 import { STATUS_RE, statusColour, TOC_RE, tocHtml } from "./blocks";
 import { listNotes } from "./notes";
 import { assertRoom } from "./storage";
+import { mediumHeadingMap, PICTURE } from "./medium";
 import { inlineQuery, type PageData, readPage, runInline, runQuery, Vault } from "./dataview";
 import { dataviewFile } from "./dataviewVault";
 import { renderResult, renderValue, type RenderOpts } from "./dataviewRender";
@@ -77,7 +79,7 @@ export async function saveSettings(vaultId: number, userId: number, change: { in
 
 // ── what's published ──────────────────────────────────────────────────────────────────────
 
-interface Chosen {
+export interface Chosen {
   id: number;
   path: string;
   title: string;
@@ -109,27 +111,13 @@ const safeDecode = (s: string) => {
   }
 };
 
-/** A file a note refers to, resolved as the app does: relative to the note, the exact path, then
- *  the shortest path ending with it (links go by file name). */
-function resolveFile(files: string[], notePath: string, target: string): string | undefined {
-  const t = safeDecode(target.split("#")[0]!.split("?")[0]!).trim().replace(/^\.?\//, "");
-  if (!t) return undefined;
-  const dir = notePath.includes("/") ? notePath.slice(0, notePath.lastIndexOf("/")) : "";
-  const parts: string[] = [];
-  for (const seg of `${dir}/${t}`.split("/")) seg === ".." ? parts.pop() : seg && seg !== "." && parts.push(seg);
-  const relative = parts.join("/").toLowerCase();
-  const want = t.toLowerCase();
-  let best: string | undefined;
-  for (const f of files) {
-    const l = f.toLowerCase();
-    if (l === relative || l === want) return f;
-    if (l.endsWith("/" + want) && (!best || f.length < best.length)) best = f;
-  }
-  return best;
-}
+/** The line a saved article starts with (src/article.ts: articleSection). */
+const SAVED_ARTICLE = /^\s*\*(?:By [^\n]* · )?(?:published \d{4}-\d{2}-\d{2} · )?saved \d{4}-\d{2}-\d{2}\. \[Original\]\(/;
 
-/** Hidden text: %%comments%% (an unclosed one hides the rest), ^block-ids, and a daily note's
- *  `## Journal` section (F24: the journal is private, even on a site of the whole collection). */
+/** Hidden text: %%comments%% (an unclosed one hides the rest), ^block-ids, a daily note's
+ *  `## Journal` section (F24: the journal is private, even on a site of the whole collection), and
+ *  a Weblink's saved `## Article` (someone else's words: src/article.ts), known by the source line
+ *  it starts with, so a heading of that name someone wrote themselves still shows. */
 function stripHidden(md: string): string {
   const masked = maskCode(md);
   const cuts: [number, number][] = [];
@@ -137,7 +125,9 @@ function stripHidden(md: string): string {
   for (const m of masked.matchAll(/[ \t]\^[\w-]+[ \t]*$/gm)) cuts.push([m.index!, m.index! + m[0].length]);
   const headings = [...masked.matchAll(/^#{1,2}[ \t].*$/gm)];
   headings.forEach((h, i) => {
-    if (/^##[ \t]+journal[ \t]*$/i.test(h[0])) cuts.push([h.index!, headings[i + 1]?.index ?? masked.length]);
+    const end = headings[i + 1]?.index ?? masked.length;
+    if (/^##[ \t]+journal[ \t]*$/i.test(h[0])) cuts.push([h.index!, end]);
+    else if (/^##[ \t]+article[ \t]*$/i.test(h[0]) && SAVED_ARTICLE.test(masked.slice(h.index! + h[0].length, end))) cuts.push([h.index!, end]);
   });
   cuts.sort((a, b) => a[0] - b[0]);
   let out = "";
@@ -322,6 +312,11 @@ interface RenderCtx {
   /** What each dataviewjs block drew, by note path and code (frozenKey). */
   frozen: Map<string, string>;
   features: SiteFeatures;
+  /** A page for Medium's importer: the body's heading levels become h2 and h3, deeper ones bold
+   *  paragraphs (Medium has two heading sizes). */
+  medium?: boolean;
+  /** The title the page shows, when it isn't the note's (a shared note's `title` property). */
+  title?: string;
 }
 
 /** A heading in a page's contents list. */
@@ -340,6 +335,9 @@ export interface PageMeta {
   /** When the note was last changed (ISO). */
   updated?: string;
   words?: number;
+  /** The published page it's part of, in a collection placed by relationships (F42): the site's
+   *  navigation nests it there instead of in folders. */
+  parent?: string;
 }
 
 /** `toc`, when given, collects the page's second- and third-level headings. */
@@ -390,6 +388,7 @@ function renderNote(note: Chosen, from: string, c: RenderCtx, depth = 0, toc?: T
     },
   };
 
+  let headingMap: ((level: number) => number | null) | null = null;
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use({
     extensions: [
@@ -490,7 +489,9 @@ function renderNote(note: Chosen, from: string, c: RenderCtx, depth = 0, toc?: T
         ids.set(base, n + 1);
         const id = n ? `${base}-${n}` : base;
         if (toc && depth === 0 && (level === 2 || level === 3)) toc.push({ level, id, text: plainInline(tokens.map((t) => t.raw).join("")) });
-        return `<h${level} id="${esc(id)}">${inner}</h${level}>\n`;
+        const to = headingMap ? headingMap(level) : level;
+        if (to === null) return `<p><strong>${inner}</strong></p>\n`;
+        return `<h${to} id="${esc(id)}">${inner}</h${to}>\n`;
       },
       checkbox({ checked }: Tokens.Checkbox) {
         return `<input type="checkbox" class="task" disabled${checked ? " checked" : ""} aria-label="${checked ? "Done" : "To do"}"> `;
@@ -542,8 +543,10 @@ function renderNote(note: Chosen, from: string, c: RenderCtx, depth = 0, toc?: T
   // The page shows the title; a first heading that only repeats it is dropped.
   if (depth === 0) {
     const first = /^\s*#\s+(.+?)\s*#*\s*(?:\n|$)/.exec(body);
-    if (first && plainInline(first[1]!).toLowerCase() === note.title.toLowerCase()) body = body.slice(first[0].length);
+    const same = (t: string) => !!first && plainInline(first[1]!).toLowerCase() === t.toLowerCase();
+    if (same(note.title) || (c.title && same(c.title))) body = body.slice(first![0].length);
   }
+  if (c.medium) headingMap = mediumHeadingMap(body);
   return marked.parse(body, { async: false }) as string;
 }
 
@@ -584,7 +587,18 @@ function backlinkMap(pages: Chosen[], all: RenderCtx["all"]): Map<number, Chosen
 }
 
 /** A page's details apart from its contents list (which comes from rendering it). */
-function pageMeta(n: Chosen, backlinks: Map<number, Chosen[]>): PageMeta {
+/** In a collection placed by relationships (F42 step 4), each published page's part-of parent,
+ *  as a page path, when that page is published too. */
+async function parentPages(vaultId: number, pages: Chosen[]): Promise<Map<number, string>> {
+  const [v] = await sql`select relationships_at from vaults where id = ${vaultId}`;
+  if (!v?.relationships_at) return new Map();
+  const byId = new Map(pages.map((n) => [n.id, n]));
+  const out = new Map<number, string>();
+  for (const [child, parent] of firstParents(pages)) if (byId.has(parent)) out.set(child, pagePath(byId.get(parent)!.path));
+  return out;
+}
+
+function pageMeta(n: Chosen, backlinks: Map<number, Chosen[]>, parents?: Map<number, string>): PageMeta {
   const { raw, body } = parseFrontmatter(n.content);
   const shown = stripHidden(body);
   const fm = raw ? `---\n${raw}\n---\n` : "";
@@ -593,6 +607,7 @@ function pageMeta(n: Chosen, backlinks: Map<number, Chosen[]>): PageMeta {
     tags: extractTags(fm + shown),
     updated: new Date(n.updated_at).toISOString(),
     words: countWords(shown),
+    ...(parents?.has(n.id) ? { parent: parents.get(n.id) } : {}),
   };
 }
 
@@ -615,10 +630,11 @@ export async function publish(vaultId: number, user: User, offset = 0, tz?: stri
     features: p.settings.features ?? {},
   };
   const backlinks = backlinkMap(p.pages, ctx.all);
+  const parents = await parentPages(vaultId, p.pages);
   const rows = p.pages.map((n) => {
     const toc: TocEntry[] = [];
     const html = renderNote(n, pagePath(n.path), ctx, 0, toc);
-    return { vault_id: vaultId, path: pagePath(n.path), note_path: n.path, title: n.title, html, source_md5: n.md5, meta: sql.json({ ...pageMeta(n, backlinks), toc } as any) };
+    return { vault_id: vaultId, path: pagePath(n.path), note_path: n.path, title: n.title, html, source_md5: n.md5, meta: sql.json({ ...pageMeta(n, backlinks, parents), toc } as any) };
   });
   const [{ bytes }] = (await sql`select coalesce(sum(size), 0)::float8 as bytes from attachments where vault_id = ${vaultId} and path = any(${p.files})`) as unknown as [{ bytes: number }];
   await assertRoom(bytes + rows.reduce((n, r) => n + r.html.length, 0));
@@ -755,9 +771,19 @@ function dateText(iso: string, tz?: string): string {
   }
 }
 
-/** Every page in a tree of folders, the open page marked. */
+/** Every page in a tree of folders, the open page marked; in a collection placed by
+ *  relationships (F42), a tree of pages under the pages they're part of. */
 function sidebar(pages: SitePage[], from: string): string {
   const root = rootFrom(from);
+  if (pages.some((p) => p.meta.parent)) {
+    const known = new Set(pages.map((p) => p.path));
+    const under = (parent: string | null, seen: Set<string>): string => {
+      const kids = pages.filter((p) => (parent === null ? !p.meta.parent || !known.has(p.meta.parent) : p.meta.parent === parent) && !seen.has(p.path)).sort((a, b) => a.title.localeCompare(b.title));
+      if (!kids.length) return "";
+      return `<ul>${kids.map((p) => `<li><a href="${esc(root + encodePath(p.path))}"${p.path === from ? ' aria-current="page"' : ""}>${esc(p.title)}</a>${under(p.path, new Set([...seen, p.path]))}</li>`).join("")}</ul>`;
+    };
+    return `<nav class="site-sidebar" aria-label="Pages">${under(null, new Set())}</nav>`;
+  }
   interface Folder {
     pages: SitePage[];
     folders: Map<string, Folder>;
@@ -972,19 +998,20 @@ export async function previewSite(vaultId: number, req: Request): Promise<Respon
     features,
   };
   const backlinks = backlinkMap(p.pages, ctx.all);
+  const parents = await parentPages(vaultId, p.pages);
   const byPath = new Map(p.pages.map((n) => [pagePath(n.path), n]));
   const view: SiteView = {
     base,
     title: p.settings.title || vault!.name,
     features,
     headers: PREVIEW_HEADERS,
-    pages: async () => p.pages.map((n) => ({ path: pagePath(n.path), title: n.title, meta: pageMeta(n, backlinks) })),
+    pages: async () => p.pages.map((n) => ({ path: pagePath(n.path), title: n.title, meta: pageMeta(n, backlinks, parents) })),
     page: async (path) => {
       const n = byPath.get(path);
       if (!n) return null;
       const toc: TocEntry[] = [];
       const html = renderNote(n, path, ctx, 0, toc);
-      return { path, title: n.title, html, meta: { ...pageMeta(n, backlinks), toc } };
+      return { path, title: n.title, html, meta: { ...pageMeta(n, backlinks, parents), toc } };
     },
     file: async (path) => (p.files.includes(path) ? (((await sql`select mime, data from attachments where vault_id = ${vaultId} and path = ${path}`)[0] as { mime: string; data: Uint8Array } | undefined) ?? null) : null),
   };
@@ -993,29 +1020,127 @@ export async function previewSite(vaultId: number, req: Request): Promise<Respon
 
 // ── one note by link (F38, src/shareLink.ts) ────────────────────────────────────────────────
 
+/** What a shared page says about itself, for link previews and Medium's importer. */
+export interface ShareMeta {
+  /** The note's `subtitle` property. */
+  subtitle?: string;
+  /** The subtitle, the `description` property, or the start of the first paragraph. */
+  description?: string;
+  /** The cover (`cover_image`, or `cover`), else the first picture: relative to the page, or a web address. */
+  image?: string;
+  /** When it was written: the `date` or `created` property, else when the note was made (ISO). */
+  published?: string;
+}
+
+export interface SingleRender {
+  title: string;
+  page: string;
+  html: string;
+  files: string[];
+  md5: string;
+  meta: ShareMeta;
+}
+
 /** One note drawn as a published page would be. Nothing else is shared, so a link to any other
  *  note shows as plain words, and only the files this note shows come along. */
-export async function renderSingle(vaultId: number, noteId: number, tz?: string): Promise<{ title: string; page: string; html: string; files: string[]; md5: string }> {
+export async function renderSingle(vaultId: number, noteId: number, tz?: string, opts: { medium?: boolean } = {}): Promise<SingleRender> {
   const [n] = await sql<Chosen[]>`select id, path, title, content, md5(content) as md5, created_at, updated_at from notes where id = ${noteId} and vault_id = ${vaultId}`;
   if (!n) throw new HttpError(404, "Note not found");
   const all = (await sql<{ path: string }[]>`select path from attachments where vault_id = ${vaultId} and path <> ${SITE_SETTINGS}`).map((f) => f.path);
-  const files = fileRefs(all, n.path, n.content);
+  return renderSingleNote(n, all, (await listNotes(vaultId)) as RenderCtx["all"], { tz, medium: opts.medium });
+}
+
+const propText = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+/** The start of the first paragraph, as plain words. */
+function firstWords(html: string, max = 200): string | undefined {
+  const p = /<p>([\s\S]*?)<\/p>/.exec(html)?.[1];
+  const text = p && unesc(p.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
+  if (!text) return undefined;
+  return text.length <= max ? text : text.slice(0, text.lastIndexOf(" ", max) > max / 2 ? text.lastIndexOf(" ", max) : max).trimEnd() + "…";
+}
+
+/** The page of one note (renderSingle without the database): its `title` and `subtitle`
+ *  properties, its cover picture first, and what a link preview shows. */
+export function renderSingleNote(n: Chosen, allFiles: string[], notes: RenderCtx["all"], opts: { tz?: string; medium?: boolean } = {}): SingleRender {
+  const { data } = parseFrontmatter(n.content);
+  const title = propText(data.title) ?? n.title;
+  const page = pagePath(n.path);
+  const files = fileRefs(allFiles, n.path, n.content);
+  // The cover: a picture in the collection ([[x.png]], or its path), or a web address.
+  let cover: string | undefined;
+  const coverProp = propText(data.cover_image) ?? propText(data.cover);
+  if (coverProp) {
+    const target = coverProp.replace(/^!?\[\[/, "").replace(/\]\]$/, "").split("|")[0]!.trim();
+    if (/^https:\/\//i.test(target)) cover = target;
+    else {
+      const f = resolveFile(allFiles, n.path, target);
+      if (f && PICTURE.test(f)) {
+        if (!files.includes(f)) files.push(f);
+        cover = rootFrom(page) + encodePath(f);
+      }
+    }
+  }
   const ctx: RenderCtx = {
-    all: (await listNotes(vaultId)) as RenderCtx["all"],
+    all: notes,
     published: new Map([[n.id, n]]),
     files,
     dv: new Vault([readPage({ path: n.path, content: n.content, ctime: new Date(n.created_at).getTime(), mtime: new Date(n.updated_at).getTime() })]),
     offset: 0,
-    tz,
+    tz: opts.tz,
     frozen: new Map(),
     features: {},
+    title,
+    medium: opts.medium,
   };
-  return { title: n.title, page: pagePath(n.path), html: renderNote(n, pagePath(n.path), ctx), files, md5: n.md5 };
+  let html = renderNote(n, page, ctx);
+  // Shown first, unless the text already starts with the same picture.
+  if (cover && !html.trimStart().startsWith(`<p><img src="${esc(cover)}"`)) html = `<figure class="site-cover"><img src="${esc(cover)}" alt=""></figure>\n${html}`;
+  const firstPicture = /<img [^>]*?src="([^"]+)"/.exec(html)?.[1];
+  const subtitle = propText(data.subtitle);
+  const when = data.date ?? data.created;
+  const published = when instanceof Date ? when : typeof when === "string" && !Number.isNaN(Date.parse(when)) ? new Date(when) : new Date(n.created_at);
+  const meta: ShareMeta = {
+    subtitle,
+    description: subtitle ?? propText(data.description) ?? firstWords(html),
+    image: cover ?? (firstPicture ? unesc(firstPicture) : undefined),
+    published: Number.isNaN(published.getTime()) ? undefined : published.toISOString(),
+  };
+  return { title, page, html, files, md5: n.md5, meta };
 }
 
-/** The shared note's page: its title, when it was shared, its text. No script, as a site's. */
-export function sharedPage(page: string, title: string, html: string, updated: Date): string {
+/** Relative src and href made absolute against the page's address, as Medium's importer and
+ *  link previews need. The HTML is ours, so its attribute values are always quoted and escaped. */
+function absolutise(html: string, pageUrl: string): string {
+  return html.replace(/\b(src|href)="([^"]*)"/g, (all, attr: string, v: string) => {
+    if (!v || v.startsWith("#") || v.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(v)) return all;
+    try {
+      return `${attr}="${esc(new URL(unesc(v), pageUrl).href)}"`;
+    } catch {
+      return all;
+    }
+  });
+}
+
+/** The shared note's page: its title and subtitle, when it was shared, its text. No script, as a
+ *  site's. With `base` (the share's address, ending in "/"), pictures and files have absolute
+ *  addresses and the page carries Open Graph details. For Medium, the "Shared from" line is left
+ *  out, so it doesn't arrive in the story. */
+export function sharedPage(page: string, title: string, html: string, updated: Date, opts: { base?: string; meta?: ShareMeta; medium?: boolean } = {}): string {
   const root = rootFrom(page);
+  const meta = opts.meta ?? {};
+  const pageUrl = opts.base ? new URL(encodePath(page), opts.base).href : null;
+  const image = meta.image && (pageUrl ? new URL(meta.image, pageUrl).href : /^https:/i.test(meta.image) ? meta.image : null);
+  const head = [
+    pageUrl && `<link rel="canonical" href="${esc(pageUrl)}">`,
+    meta.description && `<meta name="description" content="${esc(meta.description)}">`,
+    `<meta property="og:type" content="article">`,
+    `<meta property="og:title" content="${esc(title)}">`,
+    meta.description && `<meta property="og:description" content="${esc(meta.description)}">`,
+    pageUrl && `<meta property="og:url" content="${esc(pageUrl)}">`,
+    image && `<meta property="og:image" content="${esc(image)}">`,
+    meta.published && `<meta property="article:published_time" content="${esc(meta.published)}">`,
+  ].filter(Boolean);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1024,18 +1149,20 @@ export function sharedPage(page: string, title: string, html: string, updated: D
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
 <title>${esc(title)}</title>
+${head.join("\n")}
 <link rel="stylesheet" href="${root}_share/style.css">
 </head>
 <body class="site">
 <div class="site-body">
 <main id="main" class="site-main markdown">
+<article>
 <h1>${esc(title)}</h1>
-<p class="site-facts">Shared from DO Notes · <time datetime="${esc(updated.toISOString())}">${esc(dateText(updated.toISOString()))}</time></p>
-${html}
+${meta.subtitle ? `<p class="site-subtitle">${esc(meta.subtitle)}</p>\n` : ""}${opts.medium ? "" : `<p class="site-facts">Shared from DO Notes · <time datetime="${esc(updated.toISOString())}">${esc(dateText(updated.toISOString()))}</time></p>\n`}${pageUrl ? absolutise(html, pageUrl) : html}
+</article>
 </main>
 </div>
 </body>
 </html>`;
 }
 
-export { PAGE_HEADERS as SHARE_PAGE_HEADERS, stylesheet as siteStylesheet, encodePath as encodeSitePath };
+export { PAGE_HEADERS as SHARE_PAGE_HEADERS, stripHidden, fileRefs, stylesheet as siteStylesheet, encodePath as encodeSitePath };

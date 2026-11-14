@@ -5,7 +5,9 @@
 
 import { EgressError, pinnedFetch, type Resolve, vetAddresses } from "./egress";
 
-export type Provider = "anthropic" | "openai" | "relaxai" | "compatible";
+/** "apple" is Apple Intelligence: its model runs in the iPhone and Mac apps, never called from here
+ *  (src/ai.ts hands the app a prompt instead). */
+export type Provider = "anthropic" | "openai" | "relaxai" | "compatible" | "apple";
 
 /** Where each provider is when no base URL is given. */
 export const DEFAULT_BASE: Record<Provider, string> = {
@@ -14,6 +16,7 @@ export const DEFAULT_BASE: Record<Provider, string> = {
   // relaxAI (Civo Ltd): UK company, UK datacentre (LON1), OpenAI-compatible, billed in £.
   relaxai: "https://api.relax.ai/v1",
   compatible: "",
+  apple: "",
 };
 
 export interface Call {
@@ -73,6 +76,7 @@ export class ProviderError extends Error {
 
 /** One model turn: streams text through `onText`, and returns the whole reply with any tool calls. */
 export async function complete(t: Target, system: string, messages: Msg[], tools: ToolSpec[], signal: AbortSignal, onText: (delta: string) => void): Promise<Completion> {
+  if (t.provider === "apple") throw new ProviderError(400, "Apple Intelligence runs in the DO Notes app on an iPhone or Mac, not on the server");
   return t.provider === "anthropic" ? anthropic(t, system, messages, tools, signal, onText) : openai(t, system, messages, tools, signal, onText);
 }
 

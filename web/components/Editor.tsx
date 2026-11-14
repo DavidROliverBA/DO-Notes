@@ -6,12 +6,13 @@
 // through EditorHandle.
 
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, type CompletionContext, snippet, startCompletion } from "@codemirror/autocomplete";
-import { defaultKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, indentLess, indentMore, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { HighlightStyle, syntaxHighlighting, indentOnInput, bracketMatching, syntaxTree } from "@codemirror/language";
 import { formatTable, parseGrid, tableFromGrid } from "../lib/tableModel";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
+import { inCode, inProperties, plainPunctuation } from "../lib/plainPunctuation";
 import { Compartment, EditorSelection, EditorState, type Range, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
@@ -31,7 +32,7 @@ import {
 } from "@codemirror/view";
 import { classHighlighter, tags as t } from "@lezer/highlight";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from "y-codemirror.next";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { codeLanguage } from "../../src/codeHighlight";
@@ -41,6 +42,7 @@ import { cachedAssistants, loadAssistants } from "../lib/ai";
 import { type ColourName, stripColour, wrapColour } from "../lib/colours";
 import { api, type NoteSummary } from "../lib/api";
 import { blockHandle } from "../lib/blockHandle";
+import { BLOCK_PREFIX, blockPrefixChange, pasteMeansText } from "../lib/editing";
 import { available, COMMANDS, currentCtx, pickDate } from "../lib/commands";
 import { fuzzyScore, linkTextFor, resolveLocal } from "../lib/links";
 import { livePreview, refreshLivePreview } from "../lib/livePreview";
@@ -83,6 +85,11 @@ export interface EditorHandle {
   setBlock(prefix: string): void;
   /** Insert at the cursor; with `complete`, open autocompletion after (for [[ and #). */
   insert(text: string, complete?: boolean): void;
+  /** Move the cursor's lines (a list item, say) in a level, or back out: Tab and Shift-Tab, for
+   *  a keyboard without them. */
+  indent(out?: boolean): void;
+  /** Put the on-screen keyboard away (the text keeps its cursor for next time). */
+  hideKeyboard(): void;
   /** The selected text, or (with nothing selected) the cursor's line without its list, to-do or
    *  heading markup, with where it sits; null if that's empty. */
   selectedOrLine(): { text: string; from: number; to: number } | null;
@@ -132,6 +139,10 @@ interface Props {
   typeNote?: boolean;
   /** The note being edited, so embeds can't show it inside itself. */
   noteId?: number;
+  /** Who's signed in, so the @ list leaves them out (F39). */
+  userId?: number;
+  /** The note's path, so `./` and `../` file links resolve against its folder. */
+  notePath?: string;
   /** Focus mode: keep the cursor's line in the middle of the screen as you type. */
   typewriter?: boolean;
   /** The note's words, and the selection's (0 with nothing selected), as they change. */
@@ -140,15 +151,62 @@ interface Props {
   placeKey?: string;
 }
 
-/** Typewriter scrolling: after each move or keystroke, scroll the cursor's line to the middle. */
+/** Tab indents, so keyboard users need a way out: CodeMirror lets Tab leave the text for two
+ *  seconds after Escape. Arriving by keyboard shows how; after Escape it says Tab now leaves.
+ *  Screen readers get the same words as the text box's description. */
+const TAB_HINT = "Tab indents · Esc, then Tab, leaves the note";
+let cameByKeyboard = false;
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (e) => e.key === "Tab" && (cameByKeyboard = true), true);
+  document.addEventListener("pointerdown", () => (cameByKeyboard = false), true);
+}
+const tabHint = ViewPlugin.fromClass(
+  class {
+    el: HTMLElement;
+    constructor(view: EditorView) {
+      this.el = document.createElement("div");
+      this.el.className = "cm-tab-hint";
+      this.el.setAttribute("aria-hidden", "true");
+      this.el.hidden = true;
+      view.dom.appendChild(this.el);
+    }
+    show(text: string) {
+      this.el.textContent = text;
+      this.el.hidden = false;
+    }
+    destroy() {
+      this.el.remove();
+    }
+  },
+  {
+    eventHandlers: {
+      focus() {
+        if (cameByKeyboard) this.show(TAB_HINT);
+      },
+      blur() {
+        this.el.hidden = true;
+      },
+      pointerdown() {
+        this.el.hidden = true;
+      },
+      keydown(e) {
+        if (e.key === "Escape") this.show("Tab now leaves the note");
+        else if (e.key !== "Tab" && e.key !== "Shift") this.el.hidden = true;
+      },
+    },
+  },
+);
+
+/** Typewriter scrolling: after each move or keystroke, scroll the cursor's line to the middle.
+ *  Only for this person's own moves and edits: a collaborator's typing arrives through the sync
+ *  (ySyncAnnotation) and leaves the view where it is. */
 const typewriterScroll = EditorView.updateListener.of((u) => {
-  if (!(u.selectionSet || u.docChanged) || !u.view.hasFocus) return;
+  if (!u.view.hasFocus) return;
+  const own = u.selectionSet || (u.docChanged && u.transactions.some((tr) => tr.docChanged && !tr.annotation(ySyncAnnotation)));
+  if (!own) return;
   const head = u.state.selection.main.head;
   queueMicrotask(() => u.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "center" }) }));
 });
-
-// A line's block markup: heading, list item, to-do or quote (with its indent).
-const BLOCK_PREFIX = /^(\s*)((?:#{1,6} |[-*+] \[[ xX]\] |[-*+] |\d+[.)] |> ?)?)/;
 
 const FM_BLOCK = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
@@ -183,7 +241,14 @@ function notProse(view: EditorView) {
   return Decoration.set(out, true);
 }
 const writingAids = [
-  EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "on", autocapitalize: "sentences", writingsuggestions: "true" }),
+  // The iPhone keyboard goes by the text box's own attributes, not a line's: so while the cursor
+  // is in the properties or in code, the box itself says to leave the text alone (no capital at
+  // the start of `status:`), and says prose again when the cursor is back in it. iOS reads them
+  // when the keyboard comes up, so this counts most when you tap straight into such a place.
+  EditorView.contentAttributes.of((view) => {
+    const head = view.state.selection.main.head;
+    return inProperties(view.state, head) || inCode(view.state, head) ? LEAVE_ALONE : { spellcheck: "true", autocorrect: "on", autocapitalize: "sentences", writingsuggestions: "true" };
+  }),
   ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
@@ -279,7 +344,16 @@ const wikiPlugin = ViewPlugin.fromClass(
   },
   { decorations: (v) => v.decorations },
 );
-const tagMarks = new MatchDecorator({ regexp: /(?<=^|\s)#[\p{L}_\-/][\p{L}\p{N}_\-/]*/gu, decoration: Decoration.mark({ class: "cm-tag" }) });
+// A tag is prose: `#include` in a code block, or `#fff` in inline code, isn't one.
+const tagDeco = Decoration.mark({ class: "cm-tag" });
+const tagMarks = new MatchDecorator({
+  regexp: /(?<=^|\s)#[\p{L}_\-/][\p{L}\p{N}_\-/]*/gu,
+  decorate(add, from, to, _m, view) {
+    for (let n: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(view.state).resolveInner(from, 1); n; n = n.parent)
+      if (/^(FencedCode|CodeBlock|InlineCode|CodeText)$/.test(n.name)) return;
+    add(from, to, tagDeco);
+  },
+});
 const tagPlugin = ViewPlugin.fromClass(
   class {
     decorations;
@@ -287,7 +361,8 @@ const tagPlugin = ViewPlugin.fromClass(
       this.decorations = tagMarks.createDeco(view);
     }
     update(u: ViewUpdate) {
-      this.decorations = tagMarks.updateDeco(u, this.decorations);
+      // The tree arrives after the text (a long note is read in steps): look again when it does.
+      this.decorations = syntaxTree(u.startState) !== syntaxTree(u.state) ? tagMarks.createDeco(u.view) : tagMarks.updateDeco(u, this.decorations);
     }
   },
   { decorations: (v) => v.decorations },
@@ -343,8 +418,19 @@ const commentMarks = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-/** Who's signed in, for leaving yourself out of the @ list (F39). */
-let myId: Promise<number | null> | undefined;
+/** A collection's people, for the @ list (F39): kept for half a minute, so each letter typed
+ *  after the @ doesn't ask the server again. A failed ask isn't kept. */
+const peopleOf = new Map<number, { at: number; list: Promise<{ id: number; name: string }[]> }>();
+function membersOf(vaultId: number): Promise<{ id: number; name: string }[]> {
+  const hit = peopleOf.get(vaultId);
+  if (hit && Date.now() - hit.at < 30_000) return hit.list;
+  const list = api<{ id: number; name: string }[]>(`/vaults/${vaultId}/members`).catch(() => {
+    if (peopleOf.get(vaultId)?.list === list) peopleOf.delete(vaultId);
+    return [];
+  });
+  peopleOf.set(vaultId, { at: Date.now(), list });
+  return list;
+}
 
 export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref) {
   const host = useRef<HTMLDivElement>(null);
@@ -369,6 +455,12 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
     if (!v || v.state.readOnly || !id) return;
     const body = v.state.doc.sliceString(0, Math.min(v.state.doc.length, 200_000)).replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
     openRelationshipBuilder({ vaultId: propsRef.current.vaultId, notes: propsRef.current.notes(), from: id, linked: linkTargets(body).map((t) => t.split("/").pop()!) });
+  };
+  // The view, for anything that changes the text: a read-only note has none to give. CodeMirror's
+  // read-only stops typing, not a change sent to it, so each such method asks here.
+  const writable = () => {
+    const v = viewRef.current;
+    return v && !v.state.readOnly ? v : null;
   };
   useImperativeHandle(ref, () => ({
     focus: () => viewRef.current?.focus(),
@@ -412,7 +504,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
     jumpToLine(line) {
       const v = viewRef.current;
       if (!v) return;
-      const l = v.state.doc.line(Math.min(line + 1, v.state.doc.lines));
+      const l = v.state.doc.line(Math.max(1, Math.min(line + 1, v.state.doc.lines)));
       v.dispatch({ selection: { anchor: l.from }, effects: EditorView.scrollIntoView(l.from, { y: "start", yMargin: 40 }) });
       v.focus();
     },
@@ -423,7 +515,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
       v.focus();
     },
     async linkSelection() {
-      const v = viewRef.current;
+      const v = writable();
       if (!v) return;
       const sel = v.state.selection.main;
       const words = v.state.sliceDoc(sel.from, sel.to).trim();
@@ -457,7 +549,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
       v.focus();
     },
     wrap(before, after = before) {
-      const v = viewRef.current;
+      const v = writable();
       if (!v) return;
       v.dispatch(
         v.state.changeByRange((r) => ({
@@ -471,15 +563,17 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
       v.focus();
     },
     insertLinePrefix(prefix) {
-      const v = viewRef.current;
+      const v = writable();
       if (!v) return;
+      // The line's own markup is swapped for this one (a list item becomes a to-do, not
+      // "- [ ] - item"), and the same button again takes it off (web/lib/editing.ts).
       const line = v.state.doc.lineAt(v.state.selection.main.head);
-      const has = line.text.startsWith(prefix);
-      v.dispatch({ changes: has ? { from: line.from, to: line.from + prefix.length } : { from: line.from, insert: prefix } });
+      const c = blockPrefixChange(line.text, prefix);
+      v.dispatch({ changes: { from: line.from + c.from, to: line.from + c.to, insert: c.insert }, userEvent: "input.format" });
       v.focus();
     },
     setBlock(prefix) {
-      const v = viewRef.current;
+      const v = writable();
       if (!v) return;
       const line = v.state.doc.lineAt(v.state.selection.main.head);
       // Keep the indent (a nested list item stays nested); swap only the markup after it.
@@ -506,20 +600,29 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
       return { text, from, to: from + text.length };
     },
     replaceRange(from, to, text) {
-      const v = viewRef.current;
+      const v = writable();
       if (!v) return;
       v.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length } });
       v.focus();
     },
     insert(text, complete) {
-      const v = viewRef.current;
+      const v = writable();
       if (!v) return;
       v.dispatch(v.state.replaceSelection(text));
       v.focus();
       if (complete) startCompletion(v);
     },
+    indent(out) {
+      const v = writable();
+      if (!v) return;
+      (out ? indentLess : indentMore)(v);
+      v.focus();
+    },
+    hideKeyboard() {
+      viewRef.current?.contentDOM.blur();
+    },
     insertFiles(files) {
-      const v = viewRef.current;
+      const v = writable();
       if (v && files.length) void uploadRef.current?.(v, files);
     },
     addProperty() {
@@ -841,9 +944,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
       if (!inProse(ctx, at)) return null;
       const list = await loadAssistants().catch(() => cachedAssistants());
       // F39: the collection's other members too; choosing one writes @Name, which tells them.
-      myId ??= api<{ user: { id: number } | null }>("/session").then((s) => s.user?.id ?? null, () => null);
-      const me = await myId;
-      const people = (await api<{ id: number; name: string }[]>(`/vaults/${propsRef.current.vaultId}/members`).catch(() => [])).filter((p) => p.id !== me);
+      const me = propsRef.current.userId;
+      const people = (await membersOf(propsRef.current.vaultId)).filter((p) => p.id !== me);
       const remove = (view: EditorView, from: number, to: number) => view.dispatch({ changes: { from, to, insert: "" } });
       return {
         from: at,
@@ -932,20 +1034,28 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
       ];
     }
 
+    // Whether this editor is still the one on the page (false once its note is left).
+    let open = true;
     const uploadAndInsert = async (view: EditorView, files: File[]) => {
+      // This note's collection and title, as they were when the files arrived.
+      const vaultId = propsRef.current.vaultId;
+      const title = propsRef.current.notes().find((n) => n.id === propsRef.current.noteId)?.title;
       for (const original of files) {
         const file = await prepareImage(original);
         const form = new FormData();
         const ext = file.type.split("/")[1]?.replace("jpeg", "jpg") ?? "png";
         // A pasted picture has no name of its own ("image.png"): call it after the note, which
         // the server numbers if taken ("Kitchen plan 1.png").
-        const title = propsRef.current.notes().find((n) => n.id === propsRef.current.noteId)?.title;
         const base = (title ?? "Pasted image").replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim() || "Pasted image";
         const name = file.name && !/^image\.\w+$/i.test(file.name) ? file.name : `${base}.${ext}`;
         form.append("file", file, name);
         try {
-          const { path } = await api<{ path: string }>(`/vaults/${propsRef.current.vaultId}/files`, { form });
-          view.dispatch(view.state.replaceSelection(`![[${path}]]\n`));
+          const { path } = await api<{ path: string }>(`/vaults/${vaultId}/files`, { form });
+          const embed = `![[${path}]]`;
+          if (open) view.dispatch(view.state.replaceSelection(`${embed}\n`));
+          // The note was left while the picture was on its way: it's kept, so say where, rather
+          // than write into an editor that's gone (which would lose it without a word).
+          else toast(`“${path.split("/").pop()}” was saved, but its note had closed`, { action: { label: "Copy its link", run: () => void navigator.clipboard?.writeText(embed).then(() => toast("Copied: paste it into a note"), toastError) } });
         } catch (err) {
           toastError(err);
         }
@@ -955,7 +1065,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
     uploadRef.current = uploadAndInsert;
 
     const lp = livePreview(
-      { vaultId: props.vaultId, notes: () => propsRef.current.notes(), typeNote: () => !!propsRef.current.typeNote, noteId: () => propsRef.current.noteId ?? null },
+      { vaultId: props.vaultId, notes: () => propsRef.current.notes(), typeNote: () => !!propsRef.current.typeNote, noteId: () => propsRef.current.noteId ?? null, notePath: () => propsRef.current.notePath },
       (target, newNote) => propsRef.current.onOpenLink(target, newNote),
     );
 
@@ -1015,7 +1125,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
           syntaxHighlighting(classHighlighter), // code blocks, coloured by markdown.css's tok-* rules
           EditorView.lineWrapping,
           // A name for screen readers (and axe): the text box is the note.
-          EditorView.contentAttributes.of({ "aria-label": "Note text" }),
+          EditorView.contentAttributes.of({ "aria-label": "Note text", "aria-description": "Tab indents. To leave the note, press Escape, then Tab." }),
+          tabHint,
           placeholder("Start writing…  / for blocks, [[ links a note, # adds a tag"),
           autocompletion({
             override: [typedTitleCompletions, wikilinkCompletions, tagCompletions, slashCompletions, dateCompletions, emojiCompletions, mentionCompletions],
@@ -1023,6 +1134,14 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
             activateOnTyping: true,
             // The `/` menu's options carry an icon name in `type`; draw it with the app's icons.
             addToOptions: [{ render: (c) => (c.type ? iconElement(c.type) : null), position: 20 }],
+          }),
+          plainPunctuation,
+          // On a phone the note's header lies over the top of the text (styles/phone.css): the
+          // cursor is kept in view below it while it shows.
+          EditorView.scrollMargins.of((view) => {
+            const header = view.dom.closest(".note-view")?.querySelector<HTMLElement>(":scope > .note-header");
+            if (!header || getComputedStyle(header).position !== "absolute" || header.closest(".app")?.classList.contains("chrome-hidden")) return null;
+            return { top: header.offsetHeight };
           }),
           typedHash,
           wikiPlugin,
@@ -1067,7 +1186,9 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
             paste(e, view) {
               if (propsRef.current.readOnly) return false;
               const files = [...(e.clipboardData?.files ?? [])];
-              if (!files.length) return pasteRange(e, view);
+              // A spreadsheet or a word processor sends a picture of what was copied along with
+              // the text: the text is what's meant (a range becomes a table, words paste as words).
+              if (!files.length || pasteMeansText(e.clipboardData?.getData("text/plain") ?? "", e.clipboardData?.getData("text/html") ?? "")) return pasteRange(e, view);
               e.preventDefault();
               void uploadAndInsert(view, files);
               return true;
@@ -1091,6 +1212,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
     lpRef.current = lp;
     reportStats(view, true);
     return () => {
+      open = false;
       clearTimeout(statsTimer);
       if (placeTimer) writePlace(view); // a move just before leaving the note
       view.destroy();
@@ -1107,7 +1229,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: refreshLivePreview.of(null) });
-  }, [props.notesVersion]);
+  }, [props.notesVersion, props.notePath]);
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: setCommentMarks.of(props.commentRanges ?? []) });

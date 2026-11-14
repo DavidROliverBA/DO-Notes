@@ -128,6 +128,33 @@ export function isAttachmentPath(p: string): boolean {
   return ATTACHMENT_EXT.test(path) || path === SITE_SETTINGS || path === AIXF_MANIFEST;
 }
 
+const decodeOr = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/** A file a note refers to, resolved as the app does: relative to the note, the exact path, then
+ *  the shortest path ending with it (links go by file name). */
+export function resolveFile(files: string[], notePath: string, target: string): string | undefined {
+  const t = decodeOr(target.split("#")[0]!.split("?")[0]!).trim().replace(/^\.?\//, "");
+  if (!t) return undefined;
+  const dir = notePath.includes("/") ? notePath.slice(0, notePath.lastIndexOf("/")) : "";
+  const parts: string[] = [];
+  for (const seg of `${dir}/${t}`.split("/")) seg === ".." ? parts.pop() : seg && seg !== "." && parts.push(seg);
+  const relative = parts.join("/").toLowerCase();
+  const want = t.toLowerCase();
+  let best: string | undefined;
+  for (const f of files) {
+    const l = f.toLowerCase();
+    if (l === relative || l === want) return f;
+    if (l.endsWith("/" + want) && (!best || f.length < best.length)) best = f;
+  }
+  return best;
+}
+
 export interface Heading {
   level: number;
   text: string;

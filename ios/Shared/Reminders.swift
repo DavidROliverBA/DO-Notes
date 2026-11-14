@@ -3,7 +3,9 @@
 // alert on this device. No push service: the alerts are local, so they arrive offline too. The
 // list is refreshed whenever the app checks its sharing token (Shared/TokenKeeper.swift), and on
 // the iPhone in the background as well. An alert offers Done (ticks the task in its note) and
-// Remind me in an hour; tapping it opens the note.
+// Remind me in an hour; tapping it opens the note. The daily journal nudge (kind "journal") has
+// no task to tick, so it offers only Remind me in an hour, and tapping it opens its link (a new
+// journal entry).
 
 import Foundation
 import UserNotifications
@@ -21,6 +23,10 @@ struct Reminder: Codable, Equatable {
     var text: String
     var due: String
     var at: String
+    /// "journal" for the daily nudge to write; nil for a task.
+    var kind: String? = nil
+    /// What tapping it opens, when it isn't the note.
+    var link: String? = nil
 }
 
 struct ReminderList: Codable {
@@ -33,6 +39,7 @@ struct ReminderList: Codable {
 final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Reminders()
     static let category = "SKEIN_TASK"
+    static let journalCategory = "SKEIN_JOURNAL"
     static let prefix = "skein-reminder-"
     /// iOS keeps at most 64 pending alerts per app; leave room for snoozes.
     static let most = 56
@@ -45,7 +52,10 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     func start() {
         let done = UNNotificationAction(identifier: "done", title: "Done", options: [])
         let later = UNNotificationAction(identifier: "later", title: "Remind me in an hour", options: [])
-        center.setNotificationCategories([UNNotificationCategory(identifier: Self.category, actions: [done, later], intentIdentifiers: [])])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.category, actions: [done, later], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.journalCategory, actions: [later], intentIdentifiers: []),
+        ])
         center.delegate = self
     }
 
@@ -92,9 +102,9 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     private func request(_ r: Reminder, at when: Date, id: String) -> UNNotificationRequest {
         let c = UNMutableNotificationContent()
         c.title = r.text
-        c.body = r.title == r.text ? r.vault : "\(r.title) · \(r.vault)"
+        c.body = r.kind == "journal" ? r.vault : r.title == r.text ? r.vault : "\(r.title) · \(r.vault)"
         c.sound = .default
-        c.categoryIdentifier = Self.category
+        c.categoryIdentifier = r.kind == "journal" ? Self.journalCategory : Self.category
         c.threadIdentifier = "\(r.vaultId)"
         if let data = try? JSONEncoder().encode(r) { c.userInfo = ["reminder": data] }
         let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: when)
@@ -124,13 +134,14 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     private func answer(_ action: String, _ r: Reminder) async {
         let server = AppConfig.serverURL
         switch action {
-        case "done":
+        case "done" where r.kind != "journal":
             await tick(r, server: server)
         case "later":
             let id = Self.prefix + "later-" + r.key
             try? await center.add(request(r, at: Date().addingTimeInterval(3600), id: id))
         default:
-            if let url = URL(string: "commonplace://open/v/\(r.vaultId)/n/\(r.noteId)") { open(url) }
+            if let link = r.link, let url = URL(string: link) { open(url) }
+            else if let url = URL(string: "commonplace://open/v/\(r.vaultId)/n/\(r.noteId)") { open(url) }
         }
     }
 

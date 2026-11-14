@@ -3,8 +3,10 @@
 
 import { useEffect, useState } from "react";
 
-/** The phone layout's breakpoint; matches `@media (max-width: 820px)` in styles/phone.css. */
-export const NARROW = "(max-width: 820px)";
+/** The phone layout's breakpoint; matches the `@media` in styles/phone.css. A phone on its side is
+ *  wider than 820px but only about 400px tall: it keeps the phone layout (drawers, sheets), not
+ *  three laptop columns in a strip. */
+export const NARROW = "(max-width: 820px), (max-height: 500px) and (pointer: coarse)";
 
 /** True while the window is phone-width (drawers, bottom sheets). */
 export function useNarrow(): boolean {

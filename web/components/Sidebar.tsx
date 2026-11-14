@@ -1,6 +1,7 @@
 // The file panel on the left (a drawer on a phone): the vault switcher, quick actions, and three
 // tabs. Files shows Tasks, bookmarks and saved searches, then types (F16), then the folder tree,
-// built from note paths plus stored folders so empty ones show. Notes and folders drag to move
+// built from note paths plus stored folders so empty ones show, or the explorer, notes placed by
+// their relationships (F42; the switch is remembered per collection on this device). Notes and folders drag to move
 // (web/lib/useTreeDrag.tsx). Which folders are open, the sort and the Types fold are remembered on
 // this device (localStorage); the tab and search query live in App.
 
@@ -25,6 +26,7 @@ import { openHelp } from "../lib/help";
 import { openSettings } from "../lib/settings";
 import { newJournalEntry } from "../lib/journal";
 import { SearchPanel } from "./SearchPanel";
+import { Explorer } from "./Explorer";
 import { Invitations } from "./Invitations";
 import { BellButton } from "./Notifications";
 
@@ -61,6 +63,8 @@ function loadOpen(vaultId: number): Set<string> {
 }
 
 interface Props {
+  /** On a phone, the drawer is closed: the long lists needn't be drawn. */
+  asleep?: boolean;
   session: Session;
   vaults: Vault[];
   vault: Vault;
@@ -119,6 +123,12 @@ function ShortcutsSection({ vaultId, notes, activeId, onNavigate, onSearch }: { 
             <span className="type-row-name">Journal</span>
           </button>
         </li>
+        <li>
+          <button className={`type-row${path === `/v/${vaultId}/review` ? " active" : ""}`} onClick={() => go(`/v/${vaultId}/review`)}>
+            <Icon name="history" size={16} />
+            <span className="type-row-name">Review</span>
+          </button>
+        </li>
       </ul>
       {marked.length > 0 && (
         <>
@@ -161,7 +171,9 @@ function ShortcutsSection({ vaultId, notes, activeId, onNavigate, onSearch }: { 
 }
 
 /** Types first (what things are, F16), then folders (where files are, for other Markdown editors). */
-function TypesSection({ vaultId, canWrite, onNewType, onNavigate, sort, setSort }: { vaultId: number; canWrite: boolean; onNewType: () => void; onNavigate: () => void; sort: Sort; setSort: (s: Sort) => void }) {
+type TreeView = "folders" | "relationships";
+
+function TypesSection({ vaultId, canWrite, onNewType, onNavigate, sort, setSort, view, setView, converted }: { vaultId: number; canWrite: boolean; onNewType: () => void; onNavigate: () => void; sort: Sort; setSort: (s: Sort) => void; view: TreeView; setView: (v: TreeView) => void; converted: boolean }) {
   const { types, undefined: undef } = useTypes();
   const path = usePath();
   const [open, setOpen] = useState(() => localStorage.getItem("cp:typesOpen") !== "0");
@@ -213,8 +225,24 @@ function TypesSection({ vaultId, canWrite, onNewType, onNavigate, sort, setSort 
         </ul>
       )}
       <div className="section-head folders-head">
-        Folders
-        <Menu label="Sort notes" icon="list" size={14} items={() => SORTS.map((x) => ({ label: `${x.id === sort ? "✓ " : ""}${x.label}`, onSelect: () => setSort(x.id) }))} />
+        {converted ? (
+          <span>Relationships</span>
+        ) : (
+          <div className="tree-switch" role="group" aria-label="Show notes by">
+            <button type="button" aria-pressed={view === "folders"} onClick={() => setView("folders")}>
+              Folders
+            </button>
+            <button type="button" aria-pressed={view === "relationships"} onClick={() => setView("relationships")} title="Notes placed by their relationships: part of, depends on…">
+              Relationships
+            </button>
+          </div>
+        )}
+        {view === "relationships" && (
+          <button className="icon-btn" onClick={() => (navigate(`/v/${vaultId}/map`), onNavigate())} title="The map: these notes as areas you can arrange" aria-label="Open the map">
+            <Icon name="rows" size={14} />
+          </button>
+        )}
+        {view === "folders" && <Menu label="Sort notes" icon="list" size={14} items={() => SORTS.map((x) => ({ label: `${x.id === sort ? "✓ " : ""}${x.label}`, onSelect: () => setSort(x.id) }))} />}
       </div>
     </div>
   );
@@ -291,6 +319,17 @@ export function Sidebar(p: Props) {
   };
   const tree = useMemo(() => buildTree(p.notes, p.folders), [p.notes, p.folders]);
   const canWrite = p.vault.role !== "viewer";
+  const viewKey = `cp:tree:${p.vault.id}`;
+  // A collection whose folders became hub notes (F42 steps 2 and 5) has only Relationships; the
+  // others keep the switch until they're converted.
+  const converted = !!p.vault.relationships;
+  const storedView = () => (converted ? "relationships" : (localStorage.getItem(viewKey) as TreeView) || "folders");
+  const [view, setViewState] = useState<TreeView>(storedView);
+  useEffect(() => setViewState(storedView()), [p.vault.id, p.vault.relationships]);
+  const setView = (v: TreeView) => {
+    setViewState(v);
+    localStorage.setItem(viewKey, v);
+  };
 
   useEffect(() => setOpen(loadOpen(p.vault.id)), [p.vault.id]);
   // Reveal the active note's folder.
@@ -362,9 +401,9 @@ export function Sidebar(p: Props) {
   }
   const folderList = useMemo(() => allFolders(p.notes.map((n) => n.path), p.folders), [p.notes, p.folders]);
   useEffect(() => {
-    provide("sidebar", canWrite ? { newFolder: () => void newFolder() } : null);
+    provide("sidebar", canWrite && !converted ? { newFolder: () => void newFolder() } : null);
   });
-  const dnd = useTreeDrag({ enabled: canWrite, onDrop: (item, folder) => void move(item, folder) });
+  const dnd = useTreeDrag({ enabled: canWrite && view === "folders", onDrop: (item, folder) => void move(item, folder) });
 
   // Hovering a closed folder mid-drag opens it, so you can drop deeper.
   useEffect(() => {
@@ -527,7 +566,7 @@ export function Sidebar(p: Props) {
             <Icon name="plus" /> <span>New</span>
           </button>
         )}
-        {canWrite && (
+        {canWrite && !converted && (
           <button className="narrow-btn" onClick={() => void newFolder()} title="New folder" aria-label="New folder">
             <Icon name="folder-plus" />
           </button>
@@ -555,10 +594,14 @@ export function Sidebar(p: Props) {
 
       <div className={`sidebar-scroll${dnd.over === "" ? " drop-root" : ""}`} data-drop="">
         {p.tab === "files" && <ShortcutsSection vaultId={p.vault.id} notes={p.notes} activeId={p.activeId} onNavigate={p.onNavigate} onSearch={(q) => (p.setSearchQuery(q), p.setTab("search"))} />}
-        {p.tab === "files" && <TypesSection vaultId={p.vault.id} canWrite={canWrite} onNewType={p.onNewType} onNavigate={p.onNavigate} sort={sort} setSort={setSort} />}
+        {p.tab === "files" && <TypesSection vaultId={p.vault.id} canWrite={canWrite} onNewType={p.onNewType} onNavigate={p.onNavigate} sort={sort} setSort={setSort} view={view} setView={setView} converted={converted} />}
+        {p.tab === "files" && view === "relationships" && <Explorer vaultId={p.vault.id} notes={p.notes} activeId={p.activeId} canWrite={canWrite} onNavigate={p.onNavigate} />}
         {p.tab === "files" &&
+          view === "folders" &&
           (p.notes.length || p.folders.length ? (
-            <ul className="tree">{renderNode(tree, 0)}</ul>
+            // Behind a closed drawer on a phone the tree isn't drawn: it's every row of every
+            // open folder, redrawn whenever a note changes, for nobody to see.
+            p.asleep ? null : <ul className="tree">{renderNode(tree, 0)}</ul>
           ) : (
             <div className="muted pad">No notes yet. Create one, or import a folder of Markdown files from Settings → This collection.</div>
           ))}

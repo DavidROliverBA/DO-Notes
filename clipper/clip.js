@@ -1,7 +1,8 @@
 // What the web clipper sends to DO Notes (F37): the same form the iPhone's share sheet sends to
 // POST /api/capture (src/capture.ts), so the server treats every way in alike. A page becomes a
 // Weblink note; a selection is kept as a quote with its page linked; a picture is saved as a
-// photo. The token goes only in the Authorization header.
+// photo. A page goes with a copy of itself (snapshotPage), so its article is kept in full. The
+// token goes only in the Authorization header.
 
 /** Markdown-safe link text. */
 const label = (s) => String(s ?? "").replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
@@ -11,6 +12,31 @@ export function quoteFor(selection, title, url) {
   const words = String(selection).trim().slice(0, 15_000);
   const quoted = words.split(/\r?\n/).map((l) => (l.trim() ? `> ${l}` : ">")).join("\n");
   return `${quoted}\n— [${label(title) || url}](${url})`;
+}
+
+/** The most of a page that's sent: DO Notes keeps the article in it, not the page. */
+export const MAX_HTML = 5_000_000;
+
+/**
+ * The page as the person sees it, for DO Notes to find its article in: after its scripts ran, and
+ * signed in, so pages the server couldn't fetch are kept too. Pictures keep the address the
+ * browser chose (lazy and responsive ones included); scripts, styles and other code are taken
+ * out, since only the text and pictures are kept. Runs in the page (scripting.executeScript), so
+ * it uses nothing from outside itself.
+ */
+export function snapshotPage(doc = document) {
+  const live = [...doc.querySelectorAll("img")];
+  const root = doc.documentElement.cloneNode(true);
+  const copies = [...root.querySelectorAll("img")];
+  live.forEach((img, i) => {
+    const src = img.currentSrc || img.src;
+    if (copies[i] && src && /^https?:/i.test(src)) copies[i].setAttribute("src", src);
+  });
+  for (const n of root.querySelectorAll("script, style, link, template, object, embed, canvas, svg, input, textarea, select")) n.remove();
+  for (const el of root.querySelectorAll("*")) {
+    for (const a of [...el.attributes]) if (/^on/i.test(a.name) || a.name === "style") el.removeAttribute(a.name);
+  }
+  return `<!doctype html>${root.outerHTML}`;
 }
 
 /** The form for one clip: { kind: "page" | "selection" | "image", url, title, selection?, image? }. */
@@ -24,6 +50,7 @@ export function formFor(clip) {
     form.append("item", clip.url);
     form.append("url", clip.url);
     if (clip.title) form.append("title", label(clip.title));
+    if (clip.html) form.append("html", String(clip.html).slice(0, MAX_HTML));
   }
   return form;
 }

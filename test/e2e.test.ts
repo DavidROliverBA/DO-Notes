@@ -288,13 +288,35 @@ describe("reminders for dated tasks (F35)", () => {
     const r = (await alice.ok("/me/reminders")).reminders.find((x: any) => x.text === "Book the MOT");
     await alice.ok(`/vaults/${r.vaultId}/notes/${r.noteId}/tasks`, { method: "PATCH", body: { line: r.line, text: r.task, done: true } });
     expect((await alice.ok("/me/reminders")).reminders.map((x: any) => x.text)).not.toContain("Book the MOT");
-    expect(await alice.ok("/me/reminders", { method: "PATCH", body: { time: "07:30" } })).toEqual({ on: true, time: "07:30" });
+    expect(await alice.ok("/me/reminders", { method: "PATCH", body: { time: "07:30" } })).toEqual({ on: true, time: "07:30", journal: { on: false, time: "21:00" } });
     expect((await alice.ok("/me/reminders")).reminders[0].at).toBe(`${day(1)}T07:30`);
     expect((await alice.req("/me/reminders", { method: "PATCH", body: { time: "7pm" } })).status).toBe(400);
     await alice.ok("/me/reminders", { method: "PATCH", body: { on: false } });
     expect((await alice.ok("/me/reminders")).reminders).toEqual([]);
     await alice.ok("/me/reminders", { method: "PATCH", body: { on: true, time: "09:00" } });
     expect((await new Client("nobody").req("/me/reminders")).status).toBe(401);
+  });
+
+  test("the journal nudge: off until turned on, then each day at its time in the home collection, skipping a day already written", async () => {
+    expect((await alice.ok("/me/reminders")).reminders.some((r: any) => r.kind === "journal")).toBe(false);
+    expect(await alice.ok("/me/reminders", { method: "PATCH", body: { journalOn: true, journalTime: "20:45" } })).toMatchObject({ journal: { on: true, time: "20:45" } });
+    let nudges = (await alice.ok("/me/reminders")).reminders.filter((r: any) => r.kind === "journal");
+    expect(nudges).toHaveLength(7);
+    const before = nudges[0].vaultId; // the home collection until now (her first)
+    const home = (await alice.ok("/vaults", { body: { name: "Journal home" } })).id;
+    await alice.ok("/me/home", { method: "PUT", body: { vaultId: home } });
+    nudges = (await alice.ok("/me/reminders")).reminders.filter((r: any) => r.kind === "journal");
+    expect(nudges[0]).toMatchObject({ key: `journal-${day(0)}`, text: "Write in your journal", at: `${day(0)}T20:45`, noteId: 0, link: `commonplace://open/v/${home}/journal?write=1` });
+    await alice.ok("/journal", { body: { text: "Wrote today.", vaultId: home, day: day(0) } });
+    nudges = (await alice.ok("/me/reminders")).reminders.filter((r: any) => r.kind === "journal");
+    expect(nudges.map((r: any) => r.due)).toEqual([1, 2, 3, 4, 5, 6].map(day));
+    // Task reminders off: the journal nudge still comes; its own switch turns it off.
+    await alice.ok("/me/reminders", { method: "PATCH", body: { on: false } });
+    expect((await alice.ok("/me/reminders")).reminders.every((r: any) => r.kind === "journal")).toBe(true);
+    await alice.ok("/me/reminders", { method: "PATCH", body: { on: true, journalOn: false } });
+    expect((await alice.ok("/me/reminders")).reminders.some((r: any) => r.kind === "journal")).toBe(false);
+    expect((await alice.req("/me/reminders", { method: "PATCH", body: { journalTime: "9pm" } })).status).toBe(400);
+    await alice.ok("/me/home", { method: "PUT", body: { vaultId: before } });
   });
 });
 
@@ -324,6 +346,17 @@ trailer<</Root 1 0 R>>
     expect(hits[0]).toMatchObject({ title: "House", snippet: expect.stringContaining("In Boiler certificate.pdf: <mark>Boiler</mark> <mark>service</mark>") });
     // Never written into the note.
     expect((await alice.ok(`/vaults/${fv}/notes`)).find((n: any) => n.title === "House")).toBeTruthy();
+  });
+
+  test("an upload can't create or replace the site settings or the AI-XF manifest", async () => {
+    const cases: [string, string][] = [["publish.json", ""], ["manifest.ai-xf.yaml", ""], ["publish.json", "/"]];
+    for (const [name, folder] of cases) {
+      const form = new FormData();
+      form.append("file", new File(['{"include":["*"]}'], name, { type: "application/json" }));
+      form.append("folder", folder);
+      expect((await alice.req(`/vaults/${fv}/files`, { form })).status).toBe(400);
+    }
+    expect(await testDb`select 1 from attachments where vault_id = ${fv} and path in ('publish.json', 'manifest.ai-xf.yaml')`).toHaveLength(0);
   });
 
   test("a photo's words and a voice note's transcript arrive with them from the iPhone: searchable, and the transcript under the voice note", async () => {
@@ -392,6 +425,68 @@ describe("share one note by link (F38)", () => {
     expect((await fetch(pageUrl)).status).toBe(404);
     expect((await alice.ok(`/vaults/${sv}/notes/${n.id}/share`, { method: "PATCH", body: { live: true } })).url).toBe(made.url);
     expect((await fetch(pageUrl)).status).toBe(200);
+  });
+
+  test("Publish to Medium: what it would lose, the page drawn for Medium, and medium_url kept in the note", async () => {
+    const mv = (await alice.ok("/vaults", { body: { name: "Writing" } })).id;
+    await addMember(mv, bob, "viewer");
+    // A PNG 640 px wide (just its header) and a WebP: one too narrow, one Medium can't take.
+    const png = new Uint8Array(24);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    png.set([0, 0, 0x02, 0x80], 16);
+    const up = async (name: string, data: Uint8Array<ArrayBuffer>, type: string) => {
+      const form = new FormData();
+      form.append("file", new File([data], name, { type }));
+      form.append("folder", "attachments");
+      return (await alice.ok(`/vaults/${mv}/files`, { form })).path as string;
+    };
+    const cover = await up("cover.png", png, "image/png");
+    const webp = await up("chart.webp", new Uint8Array([0x52, 0x49, 0x46, 0x46]), "image/webp");
+    const content = `---\ntitle: Ten years of the network\nsubtitle: Small steps, mostly\ncover_image: "[[${cover}]]"\ncreated: 2025-02-01\n---\nIt began with one router.\n\n![[${webp}]]\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## Then\n\n### Later\n\n#### Much later\n`;
+    const n = await alice.ok(`/vaults/${mv}/notes`, { body: { path: "Articles/Network story.md", content } });
+    const url = `/vaults/${mv}/notes/${n.id}/medium`;
+    expect((await bob.req(url)).status).toBe(403); // only those who can share it
+    const check = await alice.ok(url);
+    expect(check.mediumUrl).toBeNull();
+    expect(check.share.shared).toBe(false);
+    expect(check.warnings).toEqual([
+      expect.stringMatching(/^1 table: /),
+      expect.stringMatching(/^1 heading at a third level or deeper/),
+      expect.stringMatching(/^1 picture Medium can't take \(chart\.webp\)/),
+      expect.stringMatching(/^1 picture narrower than 1192 px \(cover\.png, 640 px\)/),
+    ]);
+
+    // Share it for Medium: the page's own address, absolute pictures, Open Graph, two heading sizes.
+    const made = await alice.ok(`/vaults/${mv}/notes/${n.id}/share`, { body: { medium: true } });
+    expect(made).toMatchObject({ shared: true, live: true, medium: true });
+    expect(made.pageUrl).toBe(`${made.url}Articles/Network%20story`);
+    const html = await (await fetch(`${BASE}${made.pageUrl}`)).text();
+    expect(html).toContain("<h1>Ten years of the network</h1>");
+    expect(html).toContain('<p class="site-subtitle">Small steps, mostly</p>');
+    expect(html).not.toContain("Shared from DO Notes");
+    expect(html).toContain(`<link rel="canonical" href="${BASE}${made.pageUrl}">`);
+    const og = /<meta property="og:image" content="([^"]+)">/.exec(html)![1]!;
+    expect(og).toBe(`${BASE}${made.url}attachments/cover.png`);
+    expect((await fetch(og)).status).toBe(200);
+    expect(html).toContain('<meta property="article:published_time" content="2025-02-01T00:00:00.000Z">');
+    expect([...html.matchAll(/<img [^>]*src="([^"]+)"/g)].map((m) => m[1]!.startsWith(`${BASE}/s/`))).toEqual([true, true]);
+    expect(html).toContain("<p><strong>Much later</strong></p>");
+    // Updating it from Share by link (no `medium`) keeps the Medium form.
+    await alice.ok(`/vaults/${mv}/notes/${n.id}/share`, { body: {} });
+    expect((await alice.ok(`/vaults/${mv}/notes/${n.id}/share`)).medium).toBe(true);
+
+    // The published story's address goes into the note's properties, and the next check says so.
+    await alice.ok(`/vaults/${mv}/notes/${n.id}/properties`, { method: "PATCH", body: { set: { medium_url: "https://medium.com/@writer/ten-years-1a2b" } } });
+    expect((await alice.ok(`/vaults/${mv}/notes/${n.id}`)).content).toContain("medium_url: https://medium.com/@writer/ten-years-1a2b");
+    expect((await alice.ok(url)).mediumUrl).toBe("https://medium.com/@writer/ten-years-1a2b");
+    // A plain share of another note stays as it was, with the details a link preview reads.
+    const plain = await alice.ok(`/vaults/${mv}/notes`, { body: { path: "Plain.md", content: "Just words here.\n\n#### Small\n" } });
+    const ps = await alice.ok(`/vaults/${mv}/notes/${plain.id}/share`, { body: {} });
+    expect(ps.medium).toBe(false);
+    const ph = await (await fetch(`${BASE}${ps.pageUrl}`)).text();
+    expect(ph).toContain("Shared from DO Notes");
+    expect(ph).toContain('<h4 id="small">Small</h4>');
+    expect(ph).toContain('<meta property="og:description" content="Just words here.">');
   });
 });
 
@@ -693,6 +788,40 @@ describe("import and export", () => {
     expect(strFromU8(files["Alpha.md"]!)).toBe("replaced");
     const one = await bob.req(`/vaults/${vault}/notes/${ids.alpha}/export`);
     expect(strFromU8(one.data)).toBe("replaced");
+  });
+
+  test("links to pictures that aren't where they say are matched by file name; several with the name are reported", async () => {
+    const v = (await alice.ok("/vaults", { body: { name: "Picture import" } })).id;
+    const png = Uint8Array.from(atob(PNG_B64), (ch) => ch.charCodeAt(0));
+    const form = new FormData();
+    const md = [
+      "# Network",
+      "![Topology](diagrams/01-topology.png)",
+      "![[02%20flow.png]]",
+      "![](./img/03-dup.png)",
+      "![](here/04-ok.png)",
+      "![](diagrams/05-missing.png)",
+      "",
+    ].join("\n");
+    // A single note and loose pictures, picked as files; and two pictures that share a name.
+    form.append("files", new File([md], "Article.md"));
+    form.append("paths", "Article.md");
+    for (const p of ["01-topology.png", "02 flow.png", "a/03-dup.png", "b/03-dup.png", "here/04-ok.png"]) {
+      form.append("files", new File([png], p.split("/").pop()!));
+      form.append("paths", p);
+    }
+    form.append("folder", "Imported");
+    const r = await alice.ok(`/vaults/${v}/import`, { form });
+    expect(r).toMatchObject({ created: 1, attachments: 5, linksMatched: 1, errors: [] });
+    expect(r.ambiguous).toEqual([{ path: "Imported/Article.md", link: "./img/03-dup.png" }]);
+    const note = (await alice.ok(`/vaults/${v}/notes`)).find((n: any) => n.path === "Imported/Article.md");
+    const content = (await alice.ok(`/vaults/${v}/notes/${note.id}`)).content;
+    expect(content).toContain("![Topology](Imported/01-topology.png)");
+    expect(content).toContain("![[02%20flow.png]]"); // found already, by its name: untouched
+    expect(content).toContain("![](./img/03-dup.png)");
+    expect(content).toContain("![](here/04-ok.png)"); // beside the note, as it says: untouched
+    expect(content).toContain("![](diagrams/05-missing.png)");
+    expect((await alice.req(`/vaults/${v}/files?path=Imported/01-topology.png`)).status).toBe(200);
   });
 
   test("notes that name a starter type bring it in (a Floe export); types already there, and other names, are left alone", async () => {
@@ -1432,6 +1561,9 @@ describe("capture from the iPhone", () => {
   });
 });
 
+/** A 1×1 PNG. */
+const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
 describe("MCP server", () => {
   const { Client: McpClient } = require("@modelcontextprotocol/sdk/client/index.js");
   const { StreamableHTTPClientTransport } = require("@modelcontextprotocol/sdk/client/streamableHttp.js");
@@ -1460,7 +1592,7 @@ describe("MCP server", () => {
     const c = await connect(rw);
     expect(c.getServerVersion()).toMatchObject({ name: "commonplace" });
     const names = (await c.listTools()).tools.map((t: any) => t.name).sort();
-    expect(names).toEqual(["add_journal_entry", "append_to_note", "copy_to_vault", "create_note", "create_type", "edit_note", "list_notes", "list_tags", "list_types", "list_vaults", "merge_notes", "move_note", "read_note", "rewrite_note", "search_notes", "set_properties", "set_type", "split_note"]);
+    expect(names).toEqual(["add_attachment", "add_journal_entry", "append_to_note", "copy_to_vault", "create_note", "create_type", "edit_note", "list_notes", "list_tags", "list_types", "list_vaults", "merge_notes", "move_note", "read_note", "rewrite_note", "search_notes", "set_properties", "set_type", "share_note", "split_note"]);
     await c.close();
   });
 
@@ -1523,10 +1655,71 @@ describe("MCP server", () => {
     await c.close();
   });
 
+  test("add_attachment stores a picture as a paste does, and returns the Markdown to embed it", async () => {
+    const c = await connect(rw);
+    const tool = (await c.listTools()).tools.find((t: any) => t.name === "add_attachment");
+    expect(tool.description).toContain("first");
+    const a = await call(c, "add_attachment", { vault: av, name: "01-topology.png", content_base64: PNG_B64 });
+    expect(a.error).toBe(false);
+    expect(a.data).toMatchObject({ vault: "Agent", path: "attachments/01-topology.png", markdown: "![[attachments/01-topology.png]]", markdown_link: "![](attachments/01-topology.png)" });
+    const f = await alice.req(`/vaults/${av}/files?path=attachments/01-topology.png`);
+    expect(f.status).toBe(200);
+    // A name already taken is numbered; a folder can be given; a data: URL prefix is fine.
+    expect((await call(c, "add_attachment", { vault: av, name: "01-topology.png", content_base64: `data:image/png;base64,${PNG_B64}` })).data.path).toBe("attachments/01-topology 1.png");
+    expect((await call(c, "add_attachment", { vault: av, name: "My diagram (v2).png", folder: "Articles/pics", content_base64: PNG_B64 })).data).toMatchObject({
+      path: "Articles/pics/My diagram (v2).png",
+      markdown_link: "![](Articles/pics/My%20diagram%20%28v2%29.png)",
+    });
+    // Then the note that shows it: the picture is found.
+    await call(c, "create_note", { vault: av, path: "Articles/Network", content: `# Network
+
+${a.data.markdown}
+` });
+    // Refused, each with a reason: a type uploads don't take, content that isn't the picture it
+    // says, bad base64, a path in the name, site settings, and anything over 25 MB.
+    const refused = async (args: object, says: string) => {
+      const r = await call(c, "add_attachment", { vault: av, content_base64: PNG_B64, name: "x.png", ...args });
+      expect(r.error).toBe(true);
+      expect(r.text).toContain(says);
+    };
+    await refused({ name: "run.exe" }, "isn't a file type");
+    await refused({ name: "page.html" }, "isn't a file type");
+    await refused({ name: "publish.json" }, "isn't a file type");
+    await refused({ name: "fake.jpg" }, "isn't a .jpg picture");
+    await refused({ content_base64: "not base64!" }, "isn't valid base64");
+    await refused({ name: "../x.png" }, "file name only");
+    await refused({ folder: "../up" }, "Invalid path");
+    await refused({ content_base64: "A".repeat(26 * 1024 * 1024 * 4 / 3) }, "25 MB");
+    await c.close();
+  });
+
+  test("share_note makes a page anyone with the link can open, with its picture, and stop takes it down", async () => {
+    const c = await connect(rw);
+    const s = await call(c, "share_note", { vault: av, note: "Articles/Network" });
+    expect(s.error).toBe(false);
+    expect(s.data).toMatchObject({ vault: "Agent", note: "Articles/Network.md", shared: true });
+    expect(s.data.url).toMatch(new RegExp(`^${BASE}/s/[a-z0-9]{16}/$`));
+    // No session needed: the page and the picture it shows are public to the link.
+    const page = await fetch(s.data.url);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Network");
+    const img = html.match(/<img[^>]+src="([^"]+)"/)?.[1];
+    expect(img).toBeTruthy();
+    expect((await fetch(new URL(img!, page.url))).status).toBe(200); // relative to the page the link redirects to
+    // Sharing again keeps the same link; stop takes the page down at once.
+    expect((await call(c, "share_note", { vault: av, note: "Articles/Network" })).data.url).toBe(s.data.url);
+    expect((await call(c, "share_note", { vault: av, note: "Articles/Network", stop: true })).data.shared).toBe(false);
+    expect((await fetch(s.data.url)).status).toBe(404);
+    await c.close();
+  });
+
   test("a read-only token sees only read tools; a viewer can't write; tokens are refused without auth or once revoked", async () => {
     const r = await connect(ro);
     expect((await r.listTools()).tools.map((t: any) => t.name)).not.toContain("create_note");
+    expect((await r.listTools()).tools.map((t: any) => t.name)).not.toContain("add_attachment");
     expect((await call(r, "create_note", { vault: av, path: "X" })).error).toBe(true);
+    expect((await call(r, "add_attachment", { vault: av, name: "x.png", content_base64: PNG_B64 })).error).toBe(true);
     await r.close();
     await addMember(av, bob, "viewer");
     const bobTok = (await bob.ok("/me/tokens", { body: { kind: "mcp", name: "Bob" } })).token;
@@ -1534,6 +1727,9 @@ describe("MCP server", () => {
     const denied = await call(b, "append_to_note", { vault: "Agent", note: "Plumber", text: "x" });
     expect(denied.error).toBe(true);
     expect(denied.text).toContain("read-only for you");
+    const upload = await call(b, "add_attachment", { vault: "Agent", name: "x.png", content_base64: PNG_B64 });
+    expect(upload.error).toBe(true);
+    expect(upload.text).toContain("read-only for you");
     expect((await call(b, "read_note", { vault: "Agent", note: "Plumber" })).error).toBe(false);
     await b.close();
 
@@ -1874,6 +2070,14 @@ describe("small wins: tasks, mentions, bookmarks", () => {
   });
 });
 
+const STORY_PARAS = Array.from({ length: 6 }, (_, i) => `<p>Part ${i + 1} of the story about bread, long enough to read as a paragraph of prose and not as a caption, a button or a link.</p>`).join("");
+const STORY = `<!doctype html><html lang="en"><head><title>Bread at Home</title>
+  <meta property="og:title" content="Bread at Home"><meta property="og:site_name" content="Bakers' Notes">
+  <meta property="article:published_time" content="2026-02-01T08:00:00Z"><script>track()</script></head>
+  <body><nav><a href="/">Home</a></nav><article><h1>Bread at Home</h1><p class="byline">By Ana Reyes</p>${STORY_PARAS}
+  <h2>The starter</h2><p>Feed it the night before, and keep it warm in a kitchen corner where the light doesn't reach.</p>
+  <img src="http://localhost:3188/pics/starter.png" alt="A jar of starter"><img data-src="http://localhost:3188/pics/loaf.png" src="data:image/gif;base64,R0lGOD" alt="The loaf"></article></body></html>`;
+
 describe("weblinks", () => {
   let wv: number;
   let page: ReturnType<typeof Bun.serve>;
@@ -1885,6 +2089,8 @@ describe("weblinks", () => {
         const u = new URL(req.url);
         if (u.pathname === "/cover.png") return new Response(png, { headers: { "content-type": "image/png" } });
         if (u.pathname === "/old") return Response.redirect(`http://localhost:3188/article`, 301);
+        if (u.pathname.startsWith("/pics/")) return new Response(png, { headers: { "content-type": "image/png" } });
+        if (u.pathname === "/story") return new Response(STORY, { headers: { "content-type": "text/html; charset=utf-8" } });
         return new Response(
           `<!doctype html><html><head><title>Fallback title</title>
           <meta property="og:title" content="Tiling a Kitchen &amp; Bathroom">
@@ -1913,6 +2119,50 @@ describe("weblinks", () => {
     expect(again).toMatchObject({ id: w.id, existed: true });
     expect((await alice.req(`/vaults/${wv}/weblinks`, { body: { url: "ftp://example.com/x" } })).status).toBe(400);
     expect((await bob.req(`/vaults/${wv}/weblinks`, { body: { url: "http://localhost:3188/article" } })).status).toBe(404);
+  });
+
+  test("a link to an article keeps the article itself, its pictures stored beside it", async () => {
+    const w = await alice.ok(`/vaults/${wv}/weblinks`, { body: { url: "http://localhost:3188/story" } });
+    expect(w).toMatchObject({ title: "Bread at Home", existed: false, article: true });
+    const n = await alice.ok(`/vaults/${wv}/notes/${w.id}`);
+    expect(n.frontmatter).toMatchObject({ type: "Weblink", site: "Bakers' Notes", author: "Ana Reyes", published: "2026-02-01" });
+    expect(n.frontmatter.words).toBeGreaterThan(100);
+    expect(n.frontmatter["reading time"]).toBe("1 min");
+    const body = n.content as string;
+    expect(body.indexOf("## Notes")).toBeLessThan(body.indexOf("## Article"));
+    expect(body).toMatch(/## Notes\n\n## Article\n\n\*By Ana Reyes · published 2026-02-01 · saved \d{4}-\d{2}-\d{2}\. \[Original\]\(http:\/\/localhost:3188\/story\)\*/);
+    expect(body).toContain("### The starter");
+    expect(body).toContain("Part 6 of the story");
+    expect(body).not.toContain("track()");
+    expect(body).toContain("![[attachments/weblinks/Bread at Home/Bread at Home 1.png]]");
+    expect(body).toContain("![[attachments/weblinks/Bread at Home/Bread at Home 2.png]]");
+    expect((await alice.req(`/vaults/${wv}/files?path=${encodeURIComponent("attachments/weblinks/Bread at Home/Bread at Home 2.png")}`)).status).toBe(200);
+    // Saved again: the same note, the article not added twice.
+    expect(await alice.ok(`/vaults/${wv}/weblinks`, { body: { url: "http://localhost:3188/story" } })).toMatchObject({ id: w.id, existed: true, article: true });
+    expect(((await alice.ok(`/vaults/${wv}/notes/${w.id}`)).content as string).match(/## Article/g)).toHaveLength(1);
+  });
+
+  test("the clipper's copy of a page the server can't fetch is kept, and fills in a Weblink saved without its article", async () => {
+    const token = (await alice.ok("/me/tokens", { body: { vaultId: wv, name: "Clipper" } })).token;
+    const { send } = await import("../clipper/clip.js");
+    const settings = { server: BASE, token };
+    // A members' page: tests never reach the internet, so only the copy can give its article.
+    const page = STORY.replace("Bread at Home</h1>", "Members' Bread</h1>").replace(/Bread at Home/g, "Members' Bread");
+    expect(await send(settings, { kind: "page", url: "https://example.com/members/bread", title: "Members' Bread", html: page })).toEqual({ ok: true, message: "Saved it to Inbox, with the article" });
+    const list = await alice.ok(`/vaults/${wv}/notes`);
+    const m = list.find((x: any) => x.path === "Weblinks/Members' Bread.md");
+    const content = (await alice.ok(`/vaults/${wv}/notes/${m.id}`)).content as string;
+    expect(content).toContain("## Article");
+    expect(content).toContain("Part 1 of the story");
+    expect(content).toContain("![[attachments/weblinks/Members' Bread/Members' Bread 1.png]]"); // its pictures are public
+    // The tiling page was saved earlier with no article (its page has none): a copy with one adds it.
+    const tiling = list.find((x: any) => x.path === "Weblinks/Tiling a Kitchen & Bathroom.md");
+    expect((await alice.ok(`/vaults/${wv}/notes/${tiling.id}`)).content).not.toContain("## Article");
+    await send(settings, { kind: "page", url: "http://localhost:3188/article", title: "Tiling", html: page });
+    const filled = (await alice.ok(`/vaults/${wv}/notes/${tiling.id}`)).content as string;
+    expect(filled).toMatch(/## Notes\n\n## Article\n/);
+    await send(settings, { kind: "page", url: "http://localhost:3188/article", title: "Tiling", html: page });
+    expect(((await alice.ok(`/vaults/${wv}/notes/${tiling.id}`)).content as string).match(/## Article/g)).toHaveLength(1);
   });
 
   test("a link card (F28): what a page says about itself, for anyone who can read the collection", async () => {
@@ -2444,6 +2694,42 @@ describe("bring your own AI", () => {
       expect(again.events.find((e) => e.type === "tool")).toMatchObject({ name: "recall_search", ok: true });
     });
 
+    test("bringing cards in from Recall: counted first, each a Weblink with its notes, tags and article; again, nothing twice", async () => {
+      const rv = (await alice.ok("/vaults", { body: { name: "From Recall" } })).id;
+      await alice.ok(`/vaults/${rv}/notes`, { body: { path: "Weblinks/Already.md", content: "---\ntype: Weblink\nurl: https://example.com/already\n---\n# Already\n" } });
+      expect(await alice.ok(`/vaults/${rv}/recall-import`)).toEqual({ cards: 3, already: 1, oldest: "2026-01-05", newest: "2026-03-01" });
+      expect(await alice.ok(`/vaults/${rv}/recall-import?since=2026-02-01`)).toMatchObject({ cards: 2, already: 1 });
+      expect((await alice.req(`/vaults/${rv}/recall-import?since=soon`)).status).toBe(400);
+      expect((await bob.req(`/vaults/${rv}/recall-import`)).status).toBe(404);
+      expect((await bob.req("/vaults/1/recall-import", { body: {} })).status).toBe(404);
+      const started = await alice.ok(`/vaults/${rv}/recall-import`, { body: {} });
+      expect(started).toMatchObject({ running: true, vaultId: rv });
+      expect((await alice.req(`/vaults/${rv}/recall-import`, { body: {} })).status).toBe(409); // one at a time
+      let st: any;
+      for (let i = 0; i < 100 && (st = await alice.ok("/me/recall-import")).running; i++) await Bun.sleep(50);
+      expect(st).toMatchObject({ running: false, total: 3, imported: 3, skipped: 1, failed: 0, error: null });
+      const list = await alice.ok(`/vaults/${rv}/notes`);
+      const get = async (p: string) => alice.ok(`/vaults/${rv}/notes/${list.find((n: any) => n.path === p).id}`);
+      const wet = await get("Weblinks/Tiling a Wet Room.md");
+      expect(wet.frontmatter).toMatchObject({ type: "Weblink", url: "https://tiles.example/wet-room", site: "tiles.example", saved: "2026-01-05", recall_id: "card-a1" });
+      expect(wet.tags).toEqual(["home/diy/tiling"]);
+      const body = wet.content as string;
+      expect(body).toContain("[Open tiles.example](https://tiles.example/wet-room) · [Open in Recall](https://app.recall.it/item/card-a1)");
+      expect(body).toContain("## Notes\n\nMy note: \\[\\[do this]] in spring. \\#nottag\n\n### Summary\nA guide.\n\n## Article\n\n*saved 2026-01-05. [Original](https://tiles.example/wet-room)*\n\n### Wet rooms\n\nSeal the floor x()first. ==Wait a day.== Ask Sam.\n\n[Picture: tray](https://tiles.example/tray.jpg)\n");
+      expect(wet.links ?? []).toEqual([]);
+      expect((await get("Weblinks/A Talk on Grout.md")).content).toContain("## Notes\n\n## Article\n\n*saved 2026-02-10. [Original](https://www.youtube.com/watch?v=grout)*\n\n[00:00] Welcome");
+      expect((await get("Weblinks/Long Read.md")).content).toContain("First page of the long read.\n\nSecond page of the long read.");
+      expect(list.some((n: any) => n.title === "Already Saved")).toBe(false);
+      // Again: everything's here.
+      expect(await alice.ok(`/vaults/${rv}/recall-import`)).toMatchObject({ cards: 0, already: 4 });
+      await alice.ok(`/vaults/${rv}/recall-import`, { body: {} });
+      for (let i = 0; i < 100 && (st = await alice.ok("/me/recall-import")).running; i++) await Bun.sleep(50);
+      expect(st).toMatchObject({ total: 0, imported: 0, skipped: 4 });
+      // Someone without Recall connected is told how.
+      const bv = (await bob.ok("/vaults", { body: { name: "Bob's reading" } })).id;
+      expect((await bob.req(`/vaults/${bv}/recall-import`)).data.error).toContain("Connect Recall first");
+    });
+
     test("read-only: a tool that changes things is never offered; one that doesn't say is off, and asks every time once on; a new tool arrives off", async () => {
       const c = await named("Recall");
       recall.addTools([
@@ -2676,11 +2962,150 @@ describe("bring your own AI", () => {
     });
   });
 
+  test("Apple Intelligence: no key, no cost, no web; the server finds the notes and hands the app the prompt", async () => {
+    const a = await alice.ok("/me/assistants", { body: { name: "Apple", provider: "apple", apiKey: "", dailyCap: 5, web: true, baseUrl: "https://example.com" } });
+    expect(a).toMatchObject({ provider: "apple", model: "on-device", key_hint: "", daily_cap: null, web: false, base_url: "" });
+    expect((await alice.req("/me/assistants/test", { body: { id: a.id } })).data.error).toContain("in the DO Notes app");
+    seen.length = 0;
+    const r = await chat(alice, { assistantId: a.id, vaultId: av, noteId: summary, messages: [{ role: "user", text: "When is the boiler service due?" }], deviceTokens: 8192 });
+    expect(r.error).toBeUndefined();
+    expect(seen.length).toBe(0); // no provider is called: the device answers
+    expect(r.events.filter((e) => e.type === "tool").map((e) => [e.name, e.ok, e.summary])).toEqual([["search_notes", true, "Looked in Boiler"]]);
+    expect(r.end.pending).toEqual([]);
+    expect(r.end.messages).toEqual([{ role: "user", text: "When is the boiler service due?" }]);
+    expect(r.end.device.instructions).toContain('<note title="Boiler">');
+    expect(r.end.device.instructions).toContain("Service due in March.");
+    expect(r.end.device.instructions).toContain("The open note is “Summary”");
+    expect(r.end.device.prompt).toBe("When is the boiler service due?");
+    // A later turn carries the conversation so far, in the room the device has.
+    const r2 = await chat(alice, {
+      assistantId: a.id,
+      vaultId: av,
+      messages: [
+        { role: "user", text: "When is the boiler service due?" },
+        { role: "assistant", text: "In March ([[Boiler]]).", calls: [] },
+        { role: "user", text: "And who does it?" },
+      ],
+      deviceTokens: 1024,
+    });
+    expect(r2.end.device.prompt).toContain("Apple: In March ([[Boiler]]).");
+    expect(r2.end.device.prompt.endsWith("And who does it?")).toBe(true);
+    expect(r2.end.device.instructions.length).toBeLessThan(2500);
+    // Back to a provider with a key only when one is given.
+    expect((await alice.req(`/me/assistants/${a.id}`, { method: "PATCH", body: { provider: "anthropic" } })).status).toBe(400);
+    const b = await alice.ok(`/me/assistants/${a.id}`, { method: "PATCH", body: { provider: "anthropic", baseUrl: FAKE, apiKey: KEY } });
+    expect(b).toMatchObject({ provider: "anthropic", model: "claude-opus-5-5", key_hint: "a1b2" });
+    await alice.ok(`/me/assistants/${a.id}`, { method: "DELETE" });
+  });
+
   test("a provider error comes back as a plain message", async () => {
     await alice.ok(`/me/assistants/${claude}`, { method: "PATCH", body: { apiKey: "bad" } });
     const r = await chat(alice, { assistantId: claude, vaultId: av, messages: [{ role: "user", text: "hi" }] });
     expect(r.error).toContain("refused the API key");
     expect((await alice.ok("/me/assistants")).find((a: any) => a.id === claude).key_hint).toBe("bad");
+  });
+});
+
+describe("summaries of saved articles", () => {
+  const fakeAi = startFakeAi(3198);
+  const { script, seen } = fakeAi;
+  let page: ReturnType<typeof Bun.serve>;
+  let sv: number;
+  let helper: number;
+  beforeAll(() => {
+    page = Bun.serve({ port: 3189, fetch: () => new Response(STORY.replace(/Bread at Home/g, "Rye at Home"), { headers: { "content-type": "text/html; charset=utf-8" } }) });
+  });
+  afterAll(async () => {
+    await alice.ok("/me/summaries", { method: "PUT", body: { assistantId: null } });
+    fakeAi.stop();
+    page?.stop(true);
+  });
+  const content = async (id: number) => (await alice.ok(`/vaults/${sv}/notes/${id}`)).content as string;
+  async function until(id: number, test: (c: string) => boolean) {
+    for (let i = 0; i < 100; i++) {
+      const c = await content(id);
+      if (test(c)) return c;
+      await Bun.sleep(50);
+    }
+    throw new Error(`note ${id} never changed: ${await content(id)}`);
+  }
+  const reply = (o: object) => ({ text: `Here you are:\n${JSON.stringify(o)}` });
+
+  test("an article saved with an assistant chosen gets a Summary above the Notes, using the collection's tags", async () => {
+    sv = (await alice.ok("/vaults", { body: { name: "Reading" } })).id;
+    await alice.ok(`/vaults/${sv}/notes`, { body: { path: "Baking.md", content: "# Baking\n\n#baking #sourdough\n" } });
+    helper = (await alice.ok("/me/assistants", { body: { name: "Helper", provider: "anthropic", baseUrl: "http://localhost:3198", apiKey: "fake-summary-key" } })).id;
+    expect(await alice.ok("/me/summaries")).toEqual({ assistantId: null });
+    expect(await alice.ok("/me/summaries", { method: "PUT", body: { assistantId: helper } })).toEqual({ assistantId: helper });
+    expect((await bob.req("/me/summaries", { method: "PUT", body: { assistantId: helper } })).status).toBe(404); // not bob's
+    script.push(reply({ summary: "A plain guide to keeping a [[starter]] <b>alive</b>.", points: ["Feed it the night before", "Keep it #warm"], tags: ["Baking", "Rye Bread!", "#sourdough", "x".repeat(60)] }));
+    const before = seen.length;
+    const w = await alice.ok(`/vaults/${sv}/weblinks`, { body: { url: "http://localhost:3189/rye" } });
+    const c = await until(w.id, (t) => t.includes("## Summary"));
+    expect(c.indexOf("## Summary")).toBeLessThan(c.indexOf("## Notes"));
+    expect(c).toContain("## Summary\n\nA plain guide to keeping a starter alive.\n\n- Feed it the night before\n- Keep it warm\n\n#baking #rye-bread #sourdough #xxxxxxxx");
+    expect(c).toContain("*Summarised by Helper.*");
+    const sent = JSON.stringify(seen[before]!.body);
+    expect(sent).toContain("Part 1 of the story");
+    expect(sent).toContain("baking, sourdough"); // the collection's tags, for the model to reuse
+    expect(sent).not.toContain("track()");
+    const note = await alice.ok(`/vaults/${sv}/notes/${w.id}`);
+    expect(note.tags).toEqual(expect.arrayContaining(["baking", "rye-bread", "sourdough"]));
+  });
+
+  test("Summarise article replaces the summary, sends the article and not the person's notes, and is for editors", async () => {
+    const w = (await alice.ok(`/vaults/${sv}/notes`)).find((n: any) => n.path === "Weblinks/Rye at Home.md");
+    await alice.ok(`/vaults/${sv}/notes/${w.id}/content`, { method: "PUT", body: { content: (await content(w.id)).replace("## Notes\n", "## Notes\n\nMy secret thoughts on rye.\n") } });
+    script.push(reply({ summary: "Second go.", points: [], tags: [] }));
+    const before = seen.length;
+    expect(await alice.ok(`/vaults/${sv}/notes/${w.id}/summarise`, { body: {} })).toMatchObject({ assistant: "Helper", summary: { summary: "Second go." } });
+    const c = await content(w.id);
+    expect(c.match(/## Summary/g)).toHaveLength(1);
+    expect(c).toContain("## Summary\n\nSecond go.\n\n*Summarised by Helper.*\n\n## Notes\n\nMy secret thoughts on rye.");
+    expect(JSON.stringify(seen[before]!.body)).not.toContain("secret thoughts");
+    // A reply that isn't a summary changes nothing.
+    script.push({ text: "Sorry, I can't." });
+    expect((await alice.req(`/vaults/${sv}/notes/${w.id}/summarise`, { body: {} })).status).toBe(502);
+    expect(await content(w.id)).toBe(c);
+    // A note without an article; someone who isn't an editor.
+    const plain = (await alice.ok(`/vaults/${sv}/notes`, { body: { path: "Plain.md", content: "---\ntype: Weblink\nurl: https://example.com/x\n---\n# Plain\n" } })).id;
+    expect((await alice.req(`/vaults/${sv}/notes/${plain}/summarise`, { body: {} })).status).toBe(400);
+    expect((await bob.req(`/vaults/${sv}/notes/${w.id}/summarise`, { body: {} })).status).toBe(404);
+  });
+
+  test("Review: up to ten new articles a day, each back later once remembered; Again, Stop, and a quiz", async () => {
+    const article = (i: number) => `---\ntype: Weblink\nurl: https://example.com/r${i}\nsite: example.com\nsaved: 2026-01-0${(i % 9) + 1}\n---\n# Read ${i}\n\n## Notes\n\n## Article\n\n*saved 2026-01-01. [Original](https://example.com/r${i})*\n\nWords of article ${i}.\n`;
+    for (let i = 1; i <= 12; i++) await alice.ok(`/vaults/${sv}/notes`, { body: { path: `Weblinks/Read ${i}.md`, content: article(i) } });
+    await alice.ok(`/vaults/${sv}/notes`, { body: { path: "Weblinks/No article.md", content: "---\ntype: Weblink\nurl: https://example.com/none\n---\n# No article\n" } });
+    let r = await alice.ok(`/vaults/${sv}/review`);
+    expect(r).toMatchObject({ due: 0, newToday: 10, inReview: 0, waiting: 13 }); // 12 here and Rye at Home
+    expect(r.cards.every((c: any) => c.isNew)).toBe(true);
+    expect(r.cards.map((c: any) => c.title)).not.toContain("No article");
+    const rye = (await alice.ok(`/vaults/${sv}/notes`)).find((n: any) => n.path === "Weblinks/Rye at Home.md");
+    const first = r.cards[0];
+    expect(await alice.ok(`/vaults/${sv}/review/${first.noteId}`, { body: { answer: "remembered" } })).toMatchObject({ step: 1 });
+    await alice.ok(`/vaults/${sv}/review/${r.cards[1].noteId}`, { body: { answer: "again" } });
+    await alice.ok(`/vaults/${sv}/review/${r.cards[2].noteId}`, { body: { answer: "stop" } });
+    r = await alice.ok(`/vaults/${sv}/review`);
+    // Three seen today: seven more new ones, and none of the three back today.
+    expect(r).toMatchObject({ due: 0, newToday: 7, inReview: 2, waiting: 10 });
+    expect(r.cards.map((c: any) => c.noteId)).not.toContain(first.noteId);
+    const [row] = await testDb`select step, (due - current_date)::int as gap from article_reviews where note_id = ${first.noteId}`;
+    expect(row!.step).toBe(1);
+    expect(row!.gap).toBeGreaterThanOrEqual(0); // tomorrow in the server's zone
+    expect(row!.gap).toBeLessThanOrEqual(2);
+    // A card shows the summary the assistant wrote.
+    await testDb`update article_reviews set due = current_date where note_id = ${first.noteId}`;
+    await alice.ok(`/vaults/${sv}/review/${rye.id}`, { body: { answer: "again" } });
+    await testDb`update article_reviews set due = current_date where note_id = ${rye.id}`;
+    const ryeCard = (await alice.ok(`/vaults/${sv}/review`)).cards.find((c: any) => c.noteId === rye.id);
+    expect(ryeCard).toMatchObject({ isNew: false, summary: "Second go.", site: "Bakers' Notes" });
+    // Quiz me: the assistant's questions, read from its JSON.
+    script.push({ text: '{"questions": [{"q": "When do you feed it?", "a": "The night before."}]}' });
+    expect(await alice.ok(`/vaults/${sv}/review/${rye.id}/quiz`, { body: {} })).toEqual({ questions: [{ q: "When do you feed it?", a: "The night before." }], assistant: "Helper" });
+    expect((await bob.req(`/vaults/${sv}/review`)).status).toBe(404);
+    expect((await bob.req(`/vaults/${sv}/review/${rye.id}`, { body: { answer: "stop" } })).status).toBe(404);
+    expect((await alice.req(`/vaults/${sv}/review/${rye.id}`, { body: { answer: "maybe" } })).status).toBe(400);
   });
 });
 
@@ -3075,9 +3500,9 @@ describe("the journal (F24)", () => {
       f.set("dryRun", String(dryRun));
       return who.req(`/vaults/${dv}/journal/import`, { form: f });
     };
-    expect((await send(alice, true)).data).toEqual({ entries: 3, days: 2, empty: 1, already: 0, files: 1 });
+    expect((await send(alice, true)).data).toEqual({ source: "Day One", entries: 3, days: 2, empty: 1, already: 0, files: 1 });
     expect((await alice.ok(`/vaults/${dv}/notes`)).length).toBe(1); // a dry run writes nothing
-    expect((await send(alice, false)).data).toEqual({ entries: 3, days: 2, empty: 1, already: 0, files: 1 });
+    expect((await send(alice, false)).data).toEqual({ source: "Day One", entries: 3, days: 2, empty: 1, already: 0, files: 1 });
     const notes = await alice.ok(`/vaults/${dv}/notes`);
     const read = async (path: string) => (await alice.ok(`/vaults/${dv}/notes/${notes.find((n: any) => n.path === path).id}`)).content as string;
     // Written just after midnight in London: the 15th, before breakfast, kept with what was there.
@@ -3089,13 +3514,36 @@ describe("the journal (F24)", () => {
     const page = await journal(dv);
     expect(page.days.map((d: any) => [d.day, d.entries.length])).toEqual([["2019-07-15", 2], ["2018-03-01", 1]]);
     // The same export again: nothing new.
-    expect((await send(alice, false)).data).toEqual({ entries: 0, days: 0, empty: 1, already: 3, files: 0 });
+    expect((await send(alice, false)).data).toEqual({ source: "Day One", entries: 0, days: 0, empty: 1, already: 3, files: 0 });
     expect((await read("Daily/2019-07-15.md")).split("Late swim").length).toBe(2);
     await addMember(dv, bob, "viewer");
     expect((await send(bob, true)).status).toBe(403);
     const junk = new FormData();
     junk.set("file", new File([new Uint8Array([1, 2, 3])], "x.zip"));
     expect((await alice.req(`/vaults/${dv}/journal/import`, { form: junk })).status).toBe(400);
+  });
+
+  test("a Journey export comes in the same way: each entry at its own time, its HTML as Markdown, its photos stored", async () => {
+    const dv = (await alice.ok("/vaults", { body: { name: "Journey import" } })).id;
+    const zip = zipSync({
+      "1622585700000-3fd2.json": strToU8(JSON.stringify({ id: "1622585700000-3fd2", date_journal: Date.UTC(2021, 5, 1, 22, 15), timezone: "Europe/London", text: "<p>Walked to the <b>beach</b>.</p>", photos: ["beach-1.jpg"], tags: ["Walks"], lat: 50.7, lon: -0.8, address: "Pagham" })),
+      "1622672100000-9ab1.json": strToU8(JSON.stringify({ id: "1622672100000-9ab1", date_journal: Date.UTC(2021, 5, 2, 9, 0), timezone: "Europe/London", text: "Plain **Markdown** from an older Journey." })),
+      "beach-1.jpg": new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    });
+    const send = (dryRun: boolean) => {
+      const f = new FormData();
+      f.set("file", new File([zip], "journey-export.zip"));
+      f.set("dryRun", String(dryRun));
+      return alice.req(`/vaults/${dv}/journal/import`, { form: f });
+    };
+    expect((await send(true)).data).toEqual({ source: "Journey", entries: 2, days: 2, empty: 0, already: 0, files: 1 });
+    expect((await send(false)).data).toMatchObject({ source: "Journey", entries: 2 });
+    const notes = await alice.ok(`/vaults/${dv}/notes`);
+    const read = async (path: string) => (await alice.ok(`/vaults/${dv}/notes/${notes.find((n: any) => n.path === path).id}`)).content as string;
+    expect(await read("Daily/2021-06-01.md")).toContain("## Journal\n\n### 23:15\n\nWalked to the **beach**.\n\n![[attachments/Journey/beach-1.jpg]]\n\n#Walks\n");
+    expect(await read("Daily/2021-06-02.md")).toContain("### 10:00\n\nPlain **Markdown** from an older Journey.\n");
+    expect((await alice.req(`/vaults/${dv}/files?path=${encodeURIComponent("attachments/Journey/beach-1.jpg")}`)).status).toBe(200);
+    expect((await send(false)).data).toMatchObject({ entries: 0, already: 2 });
   });
 });
 
@@ -4317,6 +4765,42 @@ describe("security headers and Trash purge rules (N13)", () => {
     expect(res.headers.get("content-security-policy")).toContain("sandbox");
   });
 
+  test("./ and ../ file links resolve against the note's folder, as published sites do", async () => {
+    const v = (await alice.ok("/vaults", { body: { name: "Relative files" } })).id;
+    const put = async (folder: string, name: string, body: string) => {
+      const form = new FormData();
+      form.append("file", new File([body], name, { type: "image/png" }));
+      form.append("folder", folder);
+      return (await alice.ok(`/vaults/${v}/files`, { form })).path as string;
+    };
+    expect(await put("Projects/Alpha/diagrams", "01.png", "alpha")).toBe("Projects/Alpha/diagrams/01.png");
+    await put("Projects/Beta/diagrams", "01.png", "beta-but-shorter-wins-without-from");
+    await put("Projects/attachments", "x.png", "shared");
+    await put("", "top.png", "top");
+    const get = (path: string, from?: string) =>
+      alice.req(`/vaults/${v}/files?path=${encodeURIComponent(path)}${from ? `&from=${encodeURIComponent(from)}` : ""}`);
+    const text = (r: { status: number; data: any }) => (expect(r.status).toBe(200), new TextDecoder().decode(r.data));
+
+    // Relative to the note: the note's own folder wins over another one with the same name.
+    expect(await text(await get("./diagrams/01.png", "Projects/Alpha/Plan.md"))).toBe("alpha");
+    expect(await text(await get("./diagrams/01.png", "Projects/Beta/Plan.md"))).toBe("beta-but-shorter-wins-without-from");
+    expect(await text(await get("../attachments/x.png", "Projects/Alpha/Plan.md"))).toBe("shared");
+    expect(await text(await get("Alpha/../attachments/./x.png", "Projects/Plan.md"))).toBe("shared");
+    // Never above the top: extra ../ stop there, and the file comes from this collection only.
+    expect(await text(await get("../../../../top.png", "Projects/Alpha/Plan.md"))).toBe("top");
+    expect((await get("../../etc/passwd.txt", "Projects/Alpha/Plan.md")).status).toBe(404);
+    // Without a note: the exact path, then the shortest path ending with it, as before.
+    expect(await text(await get("Projects/Alpha/diagrams/01.png"))).toBe("alpha");
+    expect(await text(await get("x.png"))).toBe("shared");
+    expect((await get("./nope.png", "Projects/Alpha/Plan.md")).status).toBe(404);
+
+    // Viewers can read; people outside the collection get a 404, whatever the link says.
+    await addMember(v, bob, "viewer");
+    expect(await text(await bob.req(`/vaults/${v}/files?path=.%2Fdiagrams%2F01.png&from=Projects%2FAlpha%2FPlan.md`))).toBe("alpha");
+    const outsider = (await bob.ok("/vaults", { body: { name: "Bob's own" } })).id;
+    expect((await alice.req(`/vaults/${outsider}/files?path=..%2F..%2Ftop.png&from=Projects%2FAlpha%2FPlan.md`)).status).toBe(404);
+  });
+
   test("only the owner deletes from Trash for good, one note or all; editors can still restore", async () => {
     const v = (await alice.ok("/vaults", { body: { name: "Purge" } })).id;
     await addMember(v, bob, "editor");
@@ -4374,5 +4858,140 @@ describe("the demo vaults (demo/)", () => {
     expect(pages["Handbook/Welcome.md"]).toContain(`href="../Handbook/How%20we%20work"`);
     expect(pages["Handbook/Tools.md"]).toMatch(/How%20we%20work#estimate"[^>]*>estimates<\/a>/);
     for (const html of [home, ...Object.values(pages)]) for (const secret of ["Sam Rivera", "Lighthouse", "Dashboard"]) expect(html).not.toContain(secret);
+  });
+});
+
+describe("folders to hub notes (F42 step 2)", () => {
+  test("convert: hubs, part-of, flat unique paths and fixed links; Undo puts it back but keeps later edits", async () => {
+    const v = (await alice.ok("/vaults", { body: { name: "Hubs" } })).id;
+    const make = async (path: string, content: string) => (await alice.ok(`/vaults/${v}/notes`, { body: { path, content } })).id as number;
+    const home = await make("Home.md", "# Home\n\nSee [[Garden/Overview]] and [[Kitchen/Plan]].");
+    const plan = await make("Kitchen/Plan.md", "# Plan\n\nRead [[Kitchen/Overview]] first.");
+    const kOver = await make("Kitchen/Overview.md", "# Kitchen overview");
+    const gOver = await make("Garden/Overview.md", "# Garden overview");
+    const person = await make("Types/Person.md", "---\nicon: user\n---\n# Person");
+    await alice.ok(`/vaults/${v}/folders`, { body: { path: "Empty" } });
+    const get = (id: number) => alice.ok(`/vaults/${v}/notes/${id}`);
+
+    const preview = await alice.ok(`/vaults/${v}/hubs`);
+    expect(preview.hubs.map((h: { title: string }) => h.title).sort()).toEqual(["Empty", "Garden", "Kitchen"]);
+    expect(preview.renamed).toEqual(expect.arrayContaining([{ from: "Kitchen/Overview.md", to: "Overview (Kitchen).md" }]));
+    expect(preview.kept).toEqual(["Types"]);
+    await addMember(v, bob, "editor");
+    expect((await bob.req(`/vaults/${v}/hubs`, { body: {} })).status).toBe(403); // owners only
+
+    const done = await alice.ok(`/vaults/${v}/hubs`, { body: {} });
+    expect(done).toMatchObject({ hubs: 3, moved: 3 });
+    expect((await get(plan)).path).toBe("Plan.md");
+    expect((await get(plan)).frontmatter["part-of"]).toBe("[[Kitchen]]");
+    expect((await get(kOver)).path).toBe("Overview (Kitchen).md");
+    expect((await get(plan)).content).toContain("[[Overview (Kitchen)]]");
+    expect((await get(home)).content).toContain("[[Overview (Garden)]]");
+    expect((await get(person)).path).toBe("Types/Person.md");
+    expect((await alice.ok("/vaults")).find((x: { id: number }) => x.id === v).relationships).toBe(true);
+    expect((await alice.req(`/vaults/${v}/hubs`, { body: {} })).status).toBe(409); // once
+
+    // Someone edits a note after; Undo keeps that edit.
+    await alice.ok(`/vaults/${v}/notes/${gOver}/content`, { method: "PUT", body: { content: (await get(gOver)).content + "\nPlant garlic." } });
+    const [point] = await alice.ok(`/vaults/${v}/restore-points`);
+    const undone = await alice.ok(`/vaults/${v}/restore-points/${point.id}/undo`, { body: {} });
+    expect(undone.keptEdits).toEqual(["Overview"]);
+    expect((await get(plan)).path).toBe("Kitchen/Plan.md");
+    expect((await get(plan)).content).toBe("# Plan\n\nRead [[Kitchen/Overview]] first.");
+    expect((await get(gOver)).path).toBe("Garden/Overview.md");
+    expect((await get(gOver)).content).toContain("Plant garlic.");
+    expect((await get(gOver)).frontmatter["part-of"]).toBeUndefined();
+    expect((await get(home)).content).toBe("# Home\n\nSee [[Garden/Overview]] and [[Kitchen/Plan]].");
+    const paths = (await alice.ok(`/vaults/${v}/notes`)).map((n: { path: string }) => n.path).sort();
+    expect(paths).toEqual(["Garden/Overview.md", "Home.md", "Kitchen/Overview.md", "Kitchen/Plan.md", "Types/Person.md"]);
+    expect(await alice.ok(`/vaults/${v}/folders`)).toContain("Empty");
+    expect(await alice.ok(`/vaults/${v}/restore-points`)).toEqual([]);
+    expect((await alice.ok("/vaults")).find((x: { id: number }) => x.id === v).relationships).toBe(false);
+  });
+
+  test("export rebuilds folders from part-of; importing it into a collection placed by relationships converts it back (F42 step 4)", async () => {
+    const v = (await alice.ok("/vaults", { body: { name: "Round trip" } })).id;
+    const make = (path: string, content: string) => alice.ok(`/vaults/${v}/notes`, { body: { path, content } });
+    await make("House/Kitchen/Plan.md", "# Plan");
+    await make("House/Kitchen/Kitchen.md", "# Kitchen");
+    await make("House/Garden.md", "# Garden");
+    await make("Loose.md", "# Loose");
+    await alice.ok(`/vaults/${v}/hubs`, { body: {} });
+    const zip = unzipSync((await alice.req(`/vaults/${v}/export`)).data);
+    const paths = Object.keys(zip).filter((p) => p.endsWith(".md")).sort();
+    expect(paths).toEqual(["House/Garden.md", "House/House.md", "House/Kitchen/Kitchen.md", "House/Kitchen/Plan.md", "Loose.md"]);
+    // Each top-level box is a board too (F42 step 7), marked as made from it.
+    const board = JSON.parse(strFromU8(zip["House.canvas"]!));
+    expect(board.commonplace).toEqual({ box: "House" });
+    expect(board.nodes.map((n: { type: string; file?: string; label?: string }) => n.file ?? `group ${n.label}`).sort()).toEqual(["House/Garden.md", "House/Kitchen/Plan.md", "group Kitchen"]);
+
+    // Another collection placed by relationships takes the zip back as hubs and part-of.
+    const w = (await alice.ok("/vaults", { body: { name: "Round trip 2" } })).id;
+    await alice.ok(`/vaults/${w}/notes`, { body: { path: "Start/Here.md", content: "# Here" } });
+    await alice.ok(`/vaults/${w}/hubs`, { body: {} });
+    const form = new FormData();
+    form.append("files", new File([zipSync(zip)], "Round trip.zip"));
+    const report = await alice.ok(`/vaults/${w}/import`, { form });
+    expect(report.hubs).toBe(2);
+    const back = await alice.ok(`/vaults/${w}/notes`);
+    const by = (t: string) => back.find((x: { title: string }) => x.title === t);
+    expect(by("Plan").path).toBe("Plan.md");
+    expect((await alice.ok(`/vaults/${w}/notes/${by("Plan").id}`)).frontmatter["part-of"]).toBe("[[Kitchen]]");
+    expect((await alice.ok(`/vaults/${w}/notes/${by("Kitchen").id}`)).frontmatter["part-of"]).toBe("[[House]]");
+    expect(back.some((n: { path: string }) => n.path.endsWith(".canvas"))).toBe(false); // the box's board isn't brought twice
+    // A board from elsewhere becomes a box there.
+    const other = new FormData();
+    other.append("files", new File([JSON.stringify({ nodes: [{ id: "a", type: "text", text: "Seeds to order", x: 0, y: 0, width: 200, height: 60 }], edges: [] })], "Spring.canvas"));
+    expect((await alice.ok(`/vaults/${w}/import`, { form: other })).boxes).toBe(1);
+    const after = await alice.ok(`/vaults/${w}/notes`);
+    const seeds = after.find((n: { title: string }) => n.title === "Seeds to order");
+    expect((await alice.ok(`/vaults/${w}/notes/${seeds.id}`)).frontmatter["part-of"]).toBe("[[Spring]]");
+  });
+
+  test("boards to boxes: cards become notes in the box, groups boxes, arrows relationships; Undo brings the board back (F42 step 7)", async () => {
+    const v = (await alice.ok("/vaults", { body: { name: "Boards to boxes" } })).id;
+    const plan = (await alice.ok(`/vaults/${v}/notes`, { body: { path: "Plan.md", content: "# Plan" } })).id;
+    const canvas = {
+      nodes: [
+        { id: "a", type: "file", file: "Plan.md", x: 0, y: 0, width: 250, height: 60 },
+        { id: "g", type: "group", label: "Kitchen", x: 300, y: -50, width: 500, height: 300 },
+        { id: "t", type: "text", text: "# Buy tiles\nfrom the shop", x: 350, y: 0, width: 250, height: 60 },
+        { id: "l", type: "link", url: "https://www.toppstiles.co.uk/", x: 0, y: 400, width: 250, height: 60 },
+      ],
+      edges: [
+        { id: "e1", fromNode: "a", toNode: "t", label: "Depends on" },
+        { id: "e2", fromNode: "t", toNode: "l" },
+        { id: "e3", fromNode: "a", toNode: "l", label: "Inspired by" },
+      ],
+    };
+    await alice.ok(`/vaults/${v}/notes`, { body: { path: "Ideas.canvas", content: JSON.stringify(canvas) } });
+    const preview = await alice.ok(`/vaults/${v}/boards-to-boxes`);
+    expect(preview.boards).toEqual([{ board: "Ideas", box: "Ideas", notes: 1, made: 3, groups: 1, relations: 3 }]);
+    expect(preview.newKinds).toEqual(["Inspired by"]);
+
+    const done = await alice.ok(`/vaults/${v}/boards-to-boxes`, { body: {} });
+    expect(done).toMatchObject({ boxes: 1, made: 4, relations: 3 });
+    const all = await alice.ok(`/vaults/${v}/notes`);
+    const by = (t: string) => all.find((n: { title: string }) => n.title === t);
+    const fm = async (t: string) => (await alice.ok(`/vaults/${v}/notes/${by(t).id}`)).frontmatter;
+    expect(all.some((n: { path: string }) => n.path.endsWith(".canvas"))).toBe(false);
+    expect((await fm("Plan"))["part-of"]).toBe("[[Ideas]]");
+    expect((await fm("Plan"))["depends-on"]).toBe("[[Buy tiles]]");
+    expect((await fm("Plan"))["inspired-by"]).toBe("[[toppstiles.co.uk]]");
+    expect((await fm("Kitchen"))["part-of"]).toBe("[[Ideas]]");
+    expect((await fm("Buy tiles"))["part-of"]).toBe("[[Kitchen]]");
+    expect((await fm("Buy tiles"))["relates-to"]).toBe("[[toppstiles.co.uk]]");
+    expect((await fm("toppstiles.co.uk"))).toMatchObject({ type: "Weblink", url: "https://www.toppstiles.co.uk/", "part-of": "[[Ideas]]" });
+    const layout = (await alice.ok(`/vaults/${v}/map`)).items;
+    const ord = (id: number) => layout.find((i: { note: number }) => i.note === id).ord;
+    expect(ord(by("Kitchen").id)).toBeLessThan(ord(plan)); // reading order: the group is higher up
+    expect(ord(plan)).toBeLessThan(ord(by("toppstiles.co.uk").id));
+
+    const [point] = (await alice.ok(`/vaults/${v}/restore-points`)).filter((r: { kind: string }) => r.kind === "boards");
+    const undone = await alice.ok(`/vaults/${v}/restore-points/${point.id}/undo`, { body: {} });
+    expect(undone.boards).toBe(1);
+    const back = await alice.ok(`/vaults/${v}/notes`);
+    expect(back.map((n: { path: string }) => n.path).sort()).toEqual(["Ideas.canvas", "Plan.md", "Relationships.md"]);
+    expect((await alice.ok(`/vaults/${v}/notes/${plan}`)).content).toBe("# Plan");
   });
 });

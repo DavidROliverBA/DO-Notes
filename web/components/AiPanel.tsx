@@ -135,6 +135,7 @@ export function AiPanel(p: Props) {
         conv={current}
         vaultId={p.vaultId}
         notes={p.notes}
+        notePath={p.noteId == null ? undefined : p.notes.find((n) => n.id === p.noteId)?.path}
         onOpenLink={p.onOpenLink}
         onKeep={() => void save()}
         keepLabel="Save as a note"

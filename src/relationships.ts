@@ -15,7 +15,24 @@ export interface Kind extends Rel {
   source: "own" | "type" | "core";
   /** For a type's relation: the type that defines it. */
   type?: string;
+  /** Whether it places notes in the explorer (F42), from the note's optional Nests column: the
+   *  note that names the other sits under it ("yes"), the other way round ("reversed"), or not
+   *  at all ("no"). Unset: `nestsHow` decides. */
+  nests?: Nests;
 }
+
+export type Nests = "yes" | "reversed" | "no";
+
+/** How a kind places notes in the explorer (F42): as its Nests column says, else symmetric kinds
+ *  don't nest (neither end is above the other), container kinds (`has-part`) nest the other way,
+ *  and every other kind puts the note that names the other under it. */
+export function nestsHow(k: { rel: string; label: string; inverse: string; nests?: Nests }): Nests {
+  if (k.nests) return k.nests;
+  if (k.rel === "has-part") return "reversed";
+  return kebabId(k.inverse) === kebabId(k.label) ? "no" : "yes";
+}
+
+const NESTS: Record<string, Nests> = { yes: "yes", reversed: "reversed", reverse: "reversed", no: "no" };
 
 const HEAD = /^\s*\|?\s*relationship\s*\|/i;
 const RULE = /^\s*\|?\s*:?-{2,}/;
@@ -32,9 +49,11 @@ export function parseRelationships(md: string): Kind[] {
   const out: Kind[] = [];
   const seen = new Set<string>();
   let inTable = false;
+  let nestsCol = -1;
   for (const line of md.split("\n")) {
     if (HEAD.test(line)) {
       inTable = true;
+      nestsCol = cells(line).findIndex((c) => /^nests?$/i.test(c));
       continue;
     }
     if (!inTable) continue;
@@ -47,7 +66,8 @@ export function parseRelationships(md: string): Kind[] {
     const rel = kebabId(name);
     if (!rel || seen.has(rel)) continue;
     seen.add(rel);
-    out.push({ rel, label: name, inverse: symmetric(other) ? name : other, hint: meaning, source: "own" });
+    const nests = nestsCol >= 0 ? NESTS[(cells(line)[nestsCol] ?? "").toLowerCase()] : undefined;
+    out.push({ rel, label: name, inverse: symmetric(other) ? name : other, hint: meaning, source: "own", ...(nests ? { nests } : {}) });
   }
   return out;
 }

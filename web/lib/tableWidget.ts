@@ -9,9 +9,10 @@ import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { type EditorView, WidgetType } from "@codemirror/view";
 import { minimalChange } from "./frontmatter";
-import { addColumn, addRow, type Align, deleteColumn, deleteRow, formatTable, moveColumn, moveRow, parseGrid, parseTable, pasteGrid, setAlign, setCell, sortBy, type Table } from "./tableModel";
+import { addColumn, addRow, type Align, settleCell, deleteColumn, deleteRow, formatTable, moveColumn, moveRow, parseGrid, parseTable, pasteGrid, setAlign, setCell, sortBy, type Table } from "./tableModel";
 import { iconElement } from "../ui/Icon";
 import { type MenuItem, menuAt } from "../ui/Menu";
+import { toast } from "../ui/overlays";
 
 /** Where focus goes after a change that redraws the table (a new row or column). */
 let refocus: { r: number; c: number } | null = null;
@@ -47,6 +48,8 @@ function caretToEnd(el: HTMLElement) {
   getSelection()?.addRange(range);
 }
 
+const clashToast = () => toast("Someone changed that cell while you typed: it keeps both, theirs first");
+
 export class TableEditWidget extends WidgetType {
   constructor(
     readonly src: string,
@@ -76,8 +79,16 @@ export class TableEditWidget extends WidgetType {
       const r = Number(active.dataset.r);
       const c = Number(active.dataset.c);
       const typed = (active.textContent ?? "").replace(/\s+/g, " ").trim();
-      if (typed !== active.dataset.was && cellText(base, r, c) !== typed) base = setCell(base, r, c, typed);
-      active.dataset.was = typed;
+      const settled = settleCell(active.dataset.was ?? "", cellText(base, r, c), typed);
+      if (settled) base = setCell(base, r, c, settled.text);
+      if (settled?.clash) {
+        // The cell stays focused: show what it now says, so leaving it doesn't write yours again.
+        active.textContent = settled.text;
+        caretToEnd(active);
+        clashToast();
+      }
+      active.dataset.was = settled?.text ?? typed;
+      active.classList.remove("cell-clash");
     }
     const next = formatTable(edit(base));
     const old = view.state.doc.sliceString(at.from, at.to);
@@ -118,9 +129,13 @@ export class TableEditWidget extends WidgetType {
       return true;
     }
     for (const cell of dom.querySelectorAll<HTMLElement>("[data-r]")) {
-      if (cell === document.activeElement) continue;
       const r = Number(cell.dataset.r);
       const c = Number(cell.dataset.c);
+      // Someone else changed the cell being typed in: say so now; leaving it keeps both.
+      if (cell === document.activeElement) {
+        cell.classList.toggle("cell-clash", cellText(t, r, c) !== cell.dataset.was);
+        continue;
+      }
       cell.innerHTML = this.renderInline(cellText(t, r, c));
       cell.style.textAlign = t.align[c] ?? "";
     }
@@ -241,8 +256,12 @@ export class TableEditWidget extends WidgetType {
         setTimeout(() => {
           if (!dom.isConnected) return;
           const now = tableAt(view.state, view.posAtDOM(dom));
-          if (now && text !== el.dataset.was && cellText(now.table, r, c) !== text) this.commit(view, dom, (x) => setCell(x, r, c, text));
-          else if (document.activeElement !== el) el.innerHTML = this.renderInline(text);
+          el.classList.remove("cell-clash");
+          const settled = now && settleCell(el.dataset.was ?? "", cellText(now.table, r, c), text);
+          if (settled) {
+            this.commit(view, dom, (x) => setCell(x, r, c, settled.text));
+            if (settled.clash) clashToast();
+          } else if (document.activeElement !== el) el.innerHTML = this.renderInline(now ? cellText(now.table, r, c) : text);
         });
       };
       el.onkeydown = (e) => {

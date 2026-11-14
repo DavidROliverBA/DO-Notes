@@ -1,0 +1,275 @@
+/* The map (F42 step 3, web/components/MapView.tsx): areas, cards, lines and the controls. */
+.map-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.map-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg2);
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.map-canvas.panning {
+  cursor: grabbing;
+}
+.map-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.map-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.map-line .map-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12px;
+  pointer-events: stroke;
+}
+.map-label text {
+  font-size: var(--text-caption);
+}
+
+/* An area is a note that holds others: a box round them, its title on top. */
+.map-area,
+.map-card,
+.map-strip {
+  position: absolute;
+  transition:
+    left var(--dur) var(--ease),
+    top var(--dur) var(--ease),
+    width var(--dur) var(--ease),
+    height var(--dur) var(--ease);
+}
+.map-area {
+  border: 1.5px solid color-mix(in srgb, var(--c) 55%, var(--line));
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--c) 6%, var(--bg));
+}
+.map-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  font-size: var(--text-ui-sm);
+  font-weight: 600;
+  color: var(--text);
+  cursor: grab;
+}
+.map-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.map-card {
+  width: 168px;
+  height: 56px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--c);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 8%, transparent);
+  cursor: grab;
+  font-size: var(--text-ui-sm);
+}
+.map-card .map-title {
+  display: block;
+  font-weight: 550;
+}
+.map-type {
+  font-size: var(--text-small);
+}
+.map-card:focus-visible,
+.map-card.sel,
+.map-area.sel {
+  box-shadow: var(--focus-ring);
+}
+.map-card.multi {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+.map-area.drop,
+.map-card.drop,
+.map-strip.drop {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.map-area.lifted,
+.map-card.lifted {
+  transition: none;
+  z-index: 2;
+}
+.map-card.ghost,
+.map-area.ghost {
+  opacity: 0.85;
+  box-shadow: var(--shadow);
+}
+.map-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+/* The ○ to drag a relationship from. */
+.map-handle {
+  position: absolute;
+  right: -6px;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  margin-top: -6px;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  background: var(--bg);
+  opacity: 0;
+  cursor: crosshair;
+}
+.map-head .map-handle {
+  top: 17px;
+}
+.map-card:hover .map-handle,
+.map-area:hover > .map-head .map-handle {
+  opacity: 1;
+}
+.map-strip {
+  border: 1.5px dashed var(--line);
+  border-radius: var(--radius-lg);
+}
+.map-strip .map-head {
+  font-weight: 550;
+  color: var(--muted);
+  cursor: default;
+}
+.map-strip .map-head .muted {
+  font-weight: 400;
+}
+
+/* What's over the map: the drag label, the selection bar, the note's line, the controls. */
+.map-tip {
+  position: absolute;
+  z-index: var(--z-drag);
+  pointer-events: none;
+  padding: 3px 8px;
+  border-radius: var(--radius-md);
+  background: var(--text);
+  color: var(--bg);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+.map-ctl,
+.map-selbar,
+.map-info {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  cursor: default;
+}
+.map-ctl {
+  right: 12px;
+  bottom: 12px;
+}
+.map-ctl button,
+.map-selbar button,
+.map-info button {
+  min-height: 30px;
+  padding: 3px 9px;
+  font-size: var(--text-ui-sm);
+}
+.map-ctl button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.map-selbar {
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  font-size: var(--text-ui-sm);
+}
+.map-info {
+  left: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 360px);
+  font-size: var(--text-ui-sm);
+}
+.map-info b,
+.map-info .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .map-ctl {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .map-info {
+    left: 12px;
+    right: 12px;
+    bottom: 64px;
+    max-width: none;
+  }
+}
+
+/* The small map (F42 step 6): bottom left on a laptop, above the selected note's bar. */
+.map-mini {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.map-mini .mini-area {
+  fill: var(--accent-soft);
+  stroke: var(--line);
+}
+.map-mini .mini-card {
+  fill: var(--node);
+}
+.map-mini .mini-view {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5px;
+}
+/* Relationships here: every line as a sentence. */
+.map-sentences {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 60vh;
+  overflow-y: auto;
+  line-height: 1.7;
+}

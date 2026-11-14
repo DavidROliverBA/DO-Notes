@@ -8,7 +8,7 @@
 
 import pkg from "../package.json" with { type: "json" };
 import { HttpError, sameOrigin } from "./auth";
-import { resourceMetadataUrl } from "./oauth";
+import { origin, resourceMetadataUrl } from "./oauth";
 import { authenticateToken } from "./tokens";
 import { callTool, inputSchema, type ToolCtx, toolsFor } from "./tools";
 
@@ -17,7 +17,8 @@ const MAX_BATCH = 20;
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS =
   "DO Notes is a markdown knowledge base (plain Markdown): notes in collections, linked with [[wikilinks]], tagged with #tags, with YAML properties. " +
-  "Search before creating, so you add to an existing note rather than duplicating it. Edits merge live with people typing, and the text before each edit is kept in the note's history.";
+  "Search before creating, so you add to an existing note rather than duplicating it. Edits merge live with people typing, and the text before each edit is kept in the note's history. " +
+  "For a note with pictures, add each picture with add_attachment first, then write the note using the markdown it returns.";
 
 type Rpc = { jsonrpc: "2.0"; id?: string | number | null; method?: string; params?: any };
 
@@ -83,7 +84,7 @@ export async function mcpRoute(req: Request): Promise<Response> {
       "WWW-Authenticate": `Bearer realm="commonplace", ${req.headers.has("authorization") ? 'error="invalid_token", ' : ""}resource_metadata="${resourceMetadataUrl(req)}"`,
     });
   }
-  const ctx: ToolCtx = { user: token.user, canWrite: token.scope === "mcp" };
+  const ctx: ToolCtx = { user: token.user, canWrite: token.scope === "mcp", mcp: true, origin: origin(req) };
 
   let body: Rpc | Rpc[];
   try {

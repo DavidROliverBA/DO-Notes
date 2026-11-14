@@ -35,6 +35,7 @@ On Windows and Linux, use Ctrl where it says ⌘.
 | `⌘F` | Find in this note, and replace |
 | `⌘⌥[` / `⌘⌥]` | Fold and unfold the heading or list item you're in (Ctrl+Shift+[ and ] on Windows) |
 | `Tab` / `⇧Tab` | Indent and outdent a list item; next and previous cell in a table |
+| `Esc`, then `Tab` | Leave the note for the next control (Tab on its own indents) |
 | `Enter` in a table | The cell below |
 | Paste or drop a picture | Upload it and show it in the note |
 

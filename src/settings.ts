@@ -54,6 +54,8 @@ export const settings = {
   braveApi: (process.env.BRAVE_API_URL?.trim() || "https://api.search.brave.com/res/v1").replace(/\/+$/, ""),
   /** Recall's MCP server (F30): the address the Recall connection signs in to and calls. */
   recallMcp: process.env.RECALL_MCP_URL?.trim() || "https://backend.getrecall.ai/mcp/",
+  /** Longview's MCP address, for the Longview preset (F30); empty: the person gives it when connecting. */
+  longviewMcp: process.env.LONGVIEW_MCP_URL?.trim() ?? "",
   /** Floe's MCP address, for the Floe preset (F33); empty: the person gives it when connecting. */
   floeMcp: process.env.FLOE_MCP_URL ?? "",
   /** Connections (Longview, Recall) to private addresses: tests and a kit on the same Mac only. */

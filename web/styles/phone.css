@@ -5,7 +5,7 @@
 .fab {
   display: none;
 }
-@media (max-width: 820px) {
+@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
   /* both panels are drawers over the note */
   .app,
   .app.ready,
@@ -27,9 +27,12 @@
   .only-wide {
     display: none;
   }
+  /* The drawers are as tall as the visual viewport (--vvh, web/main.tsx), as the app is, so the
+     iPhone keyboard shrinks them instead of covering their foot (the assistant's message box). */
   .sidebar {
     position: fixed;
-    inset: 0 auto 0 0;
+    inset: 0 auto auto 0;
+    height: var(--vvh, 100dvh);
     width: min(86vw, 320px);
     margin-left: 0;
     z-index: var(--z-drawer);
@@ -42,7 +45,8 @@
   }
   .right-panel {
     position: fixed;
-    inset: 0 0 0 auto;
+    inset: 0 0 auto auto;
+    height: var(--vvh, 100dvh);
     width: min(86vw, 320px);
     z-index: var(--z-drawer);
     box-shadow: var(--shadow);
@@ -78,7 +82,7 @@
   .cm-lp-embed.note-embed {
     padding: 10px 12px 6px;
   }
-  .editor .cm-scroller {
+  .editor .cm-content {
     padding-top: 14px;
   }
   .markdown {
@@ -121,8 +125,97 @@
   .modal-wide {
     width: 100%;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-    max-height: 92dvh;
+    /* As tall as the keyboard leaves (--vvh, web/main.tsx), not as the screen: with a box in it
+       focused, a tall sheet's heading and Close used to go off the top. */
+    max-height: calc(var(--vvh, 100dvh) - 12px - env(safe-area-inset-top));
     padding-bottom: env(safe-area-inset-bottom);
+  }
+  /* A sheet is pulled down to close it: the bar says so (web/ui/Modal.tsx). */
+  .modal > header {
+    position: relative;
+    padding-top: 14px;
+    touch-action: none;
+  }
+  .modal > header::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    width: 36px;
+    height: 4px;
+    margin-left: -18px;
+    border-radius: var(--radius-pill);
+    background: var(--line);
+  }
+  .keyboard-up .modal {
+    padding-bottom: 0;
+  }
+  /* The drawers keep clear of the notch when the phone is on its side. */
+  .sidebar {
+    padding-left: env(safe-area-inset-left);
+  }
+  .right-panel {
+    padding-right: env(safe-area-inset-right);
+  }
+  /* Pages end clear of the find button, so it never sits on the last row. */
+  .vault-home-body,
+  .type-body {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom));
+  }
+  /* Back, at the other thumb. */
+  .fab.fab-back {
+    width: 44px;
+    height: 44px;
+    left: calc(16px + env(safe-area-inset-left));
+    right: auto;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--line);
+  }
+  /* New: a smaller button above Find, for starting a note or today's entry by thumb. */
+  .fab.fab-new {
+    width: 44px;
+    height: 44px;
+    right: 20px;
+    bottom: calc(80px + env(safe-area-inset-bottom));
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--line);
+  }
+  .app:has(.format-bar.only-touch) .fab.fab-new {
+    bottom: calc(128px + env(safe-area-inset-bottom));
+  }
+  /* Review: the answers stay under the thumb while the card scrolls above them. */
+  .review-actions {
+    position: sticky;
+    bottom: 0;
+    margin: 16px -16px 0;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .review-actions button {
+    min-height: var(--tap);
+    flex: none;
+  }
+  .review-actions .primary {
+    flex: 1;
+    justify-content: center;
+  }
+  /* The answers have the bottom of the screen: the find buttons step aside (Find is in Files). */
+  .app:has(.review-actions) .fab {
+    display: none;
+  }
+  .review-body {
+    padding-bottom: 0;
+  }
+  /* The filter box has a row of its own: beside the other controls it was a few letters wide. */
+  .row > .type-filter,
+  .type-filter {
+    flex: 1 1 100%;
+    order: 1;
   }
   .settings {
     grid-template-columns: minmax(0, 1fr);
@@ -163,12 +256,48 @@
    (it stays in the page, so the keyboard and VoiceOver still reach it, and focus brings it back);
    the find button steps aside while the header is away, while you type, and under the graph's
    timeline. */
-@media (max-width: 820px) {
-  .note-view > .note-header {
-    transition: margin-top var(--dur) var(--ease);
+@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
+  /* The header lies over the top of the note, and the note's text starts below it by padding
+     of its own: tucking the header away is then only a slide (a transform), with nothing laid
+     out again. It used to be a margin that changed, which resized the note and its scroller at
+     every frame of the move. */
+  .note-view {
+    position: relative;
   }
+  .note-view > .note-header {
+    position: absolute;
+    inset: 0 0 auto 0;
+    z-index: 3;
+    background: var(--bg);
+    transition: transform var(--dur) var(--ease);
+  }
+  /* Its top padding, the status bar's strip, stays. */
   .app.chrome-hidden .note-view > .note-header {
-    margin-top: calc(env(safe-area-inset-top) - var(--note-header-h, 60px));
+    transform: translateY(calc(env(safe-area-inset-top) - 100%));
+  }
+  /* What comes straight after the header makes room for it: the text inside its scroller (so it
+     scrolls up under the header), anything else (a cover, a type's settings, a board) outside. */
+  .note-view > .note-header + .note-body:not(.board-body-wrap) .cm-content,
+  .note-view > .note-header + .note-body:not(.board-body-wrap) .preview.markdown {
+    padding-top: calc(14px + var(--note-header-h, 60px));
+  }
+  .note-view > .note-header + .note-body .cm-panels-top {
+    margin-top: var(--note-header-h, 60px);
+  }
+  .note-view > .note-header + .note-body .cm-panels-top ~ .cm-scroller .cm-content {
+    padding-top: 14px;
+  }
+  .note-view > .note-header + .note-body > .loading-bar {
+    top: var(--note-header-h, 60px);
+  }
+  .note-view > .note-header + :not(.note-body, .focus-exit-float),
+  .note-view > .note-header + .board-body-wrap {
+    margin-top: var(--note-header-h, 60px);
+  }
+  /* Focus mode has no header: the text starts at the top. */
+  .app.focus-mode .note-view .note-body .cm-content,
+  .app.focus-mode .note-view .note-body .preview.markdown {
+    padding-top: calc(14px + env(safe-area-inset-top));
   }
   .fab {
     transition:
@@ -213,7 +342,7 @@
 /* Searching on a phone: while the search box has focus or words in it, the panel above it (the
    collection, the GitHub bar, New and Today) folds away, so the box is at the top, clear of the
    keyboard and the bar iOS floats above it, and the results get the height. The tabs stay. */
-@media (max-width: 820px) {
+@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
   .sidebar:has(.search-panel input:focus, .search-panel input:not(:placeholder-shown)) > :not(.tabs, .sidebar-scroll) {
     display: none;
   }

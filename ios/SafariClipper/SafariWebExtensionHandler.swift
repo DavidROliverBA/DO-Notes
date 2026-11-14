@@ -1,5 +1,5 @@
 // The DO Notes Clipper in Safari (F37): the same extension as Chrome's (clipper/), carried by the Mac
-// app. Its one native message, {want: "capture"}, answers with the server and the capture token
+// app and the iPhone app (SafariClipperIOS in project.yml). Its one native message, {want: "capture"}, answers with the server and the capture token
 // the app made at sign-in (Shared/TokenStore.swift), so Safari needs no setup.
 
 import Foundation

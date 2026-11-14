@@ -263,11 +263,11 @@ export const STARTERS: Starter[] = [
   },
   {
     name: "Weblink",
-    about: "A page saved from the web: its address, site and summary, with your notes on it.",
+    about: "A page saved from the web: its address, site and summary, the article itself, and your notes on it.",
     shape: {
       icon: "link",
       colour: "blue",
-      properties: [prop("url", "text"), prop("site", "text"), prop("description", "text"), prop("saved", "date")],
+      properties: [prop("url", "text"), prop("site", "text"), prop("description", "text"), prop("author", "text"), prop("published", "date"), prop("saved", "date"), prop("words", "number"), prop("reading time", "text")],
     },
     template: "# {{title}}\n\n## Notes\n",
   },

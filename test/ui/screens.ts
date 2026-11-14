@@ -3,7 +3,8 @@
 // gitignored). `bun run screens --help` also writes the help's pictures (docs/help/images/, light
 // only), including one of the standalone file. `bun run readme:shot` only makes the README's
 // picture (docs/images/hero.webp): the app on a laptop in dark and an iPhone in light, framed. Like the UI tests it needs Chrome and the docker database, on which it drops and
-// recreates its own scratch database, `commonplace_screens`.
+// recreates its own scratch database, `commonplace_screens`. SHOTS_DEVICES=phone (or laptop) takes
+// one device's shots only.
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +13,8 @@ import puppeteer, { type Page } from "puppeteer-core";
 import { startFakeAi } from "../fakeAi";
 import { startFakeGitHub, TOKEN } from "../fakeGitHub";
 import { demoFiles } from "../../scripts/demo";
-import { chromePath } from "./chrome";
+import { CHROME_ARGS, chromePath } from "./chrome";
+import { MOD } from "./keys";
 
 const PORT = 3399;
 const BASE = `http://localhost:${PORT}`;
@@ -28,6 +30,7 @@ const HELP_SHOTS: Record<string, string> = {
   "laptop-light-2-note": "live-preview",
   "laptop-light-2c-focus-mode": "focus-mode",
   "laptop-light-3-menu": "note-menu",
+  "laptop-light-3a-submenu": "note-submenu",
   "laptop-light-3b-slash": "slash-menu",
   "laptop-light-3c-palette": "command-palette",
   "laptop-light-3e-block-menu": "block-menu",
@@ -228,7 +231,7 @@ try {
   }
 
   // A fresh browser for each device and theme: headless Chrome stalls after many pages.
-  const launch = () => puppeteer.launch({ executablePath: chromePath(), headless: true, args: ["--no-sandbox"] });
+  const launch = () => puppeteer.launch({ executablePath: chromePath(), headless: true, args: CHROME_ARGS });
   let browser = await launch();
   const shot = async (p: Page, name: string) => {
     if (process.env.SHOTS_LOG) console.log("shot", name);
@@ -242,7 +245,7 @@ try {
     path: "Projects/Kitchen/Kitchen timeline.md",
     content: "---\nicon: 🧱\n---\n# Kitchen timeline\n\n[TOC]\n\n## Now\n\nWorktops :status[Ordered]{.blue} · Tiles :status[Choosing]{.amber} · Electrics :status[Done]{.green}\n\nFitter booked for 2026-11-09\n\n> [!info]- Why quartz\n> Harder wearing than wood, and the samples matched the floor.\n\n## Next\n\n- [ ] Book the tiler\n\n```sql\nselect item, cost from quotes -- cheapest first\nwhere room = 'kitchen' order by cost limit 3;\n```\n",
   });
-  for (const device of README ? [] : (["laptop", "phone"] as const)) {
+  for (const device of README ? [] : ((process.env.SHOTS_DEVICES?.split(",") ?? ["laptop", "phone"]) as ("laptop" | "phone")[])) {
     for (const scheme of HELP ? (["light"] as const) : (["light", "dark"] as const)) {
       await browser.close();
       browser = await launch();
@@ -348,18 +351,26 @@ try {
       await p.click('button[aria-label="More"]');
       await p.waitForSelector(".menu");
       await shot(p, `${tag}-3-menu`);
+      // A group of the ⋯ menu open: beside it on a laptop, in place of the list on a phone.
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".menu-item")].find((b) => b.textContent === "Share & export")?.click());
+      await p.waitForSelector(device === "phone" ? ".menu.sheet .menu-back" : ".menu.submenu");
+      await shot(p, `${tag}-3a-submenu`);
+      await p.keyboard.press("Escape");
       await p.keyboard.press("Escape");
 
       // The / menu, at the end of the note.
       await p.click(".cm-content");
-      await p.keyboard.down("Meta");
-      await p.keyboard.press("ArrowDown");
-      await p.keyboard.up("Meta");
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("End");
+      await p.keyboard.up(MOD);
       await p.keyboard.press("Enter");
       await p.keyboard.type("/");
       await p.waitForSelector(".cm-tooltip-autocomplete");
       await shot(p, `${tag}-3b-slash`);
       await p.keyboard.press("Escape");
+      // Take the "/" and its line out again, so the note is as it was for the shots after.
+      await p.keyboard.press("Backspace");
+      await p.keyboard.press("Backspace");
 
       // The block handle (F12): by the hovered block on a laptop, the cursor's on a phone; its menu.
       const row = await p.evaluate(() => {
@@ -378,9 +389,9 @@ try {
       await p.keyboard.press("Backspace");
       await p.keyboard.press("Backspace");
       if (device === "laptop") {
-        await p.keyboard.down("Meta");
+        await p.keyboard.down(MOD);
         await p.keyboard.press("k");
-        await p.keyboard.up("Meta");
+        await p.keyboard.up(MOD);
         await p.waitForSelector(".palette li");
         await shot(p, `${tag}-3c-palette`);
         await p.keyboard.press("Escape");
@@ -406,9 +417,9 @@ try {
 
       // The AI: the side panel with a change to approve, then the @name box (a sheet on a phone).
       if (device === "laptop") {
-        await p.keyboard.down("Meta");
+        await p.keyboard.down(MOD);
         await p.keyboard.press("j");
-        await p.keyboard.up("Meta");
+        await p.keyboard.up(MOD);
       } else {
         // Typing scrolled the note and the header tucked away: focus brings it back.
         await p.focus('button[aria-label="Side panel"]');
@@ -429,14 +440,14 @@ try {
       await Bun.sleep(300);
       if (device === "phone") await p.click('button[aria-label="Close the side panel"]');
       else {
-        await p.keyboard.down("Meta");
+        await p.keyboard.down(MOD);
         await p.keyboard.press("j");
-        await p.keyboard.up("Meta");
+        await p.keyboard.up(MOD);
       }
       await p.click(".cm-content");
-      await p.keyboard.down("Meta");
-      await p.keyboard.press("ArrowDown");
-      await p.keyboard.up("Meta");
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("End");
+      await p.keyboard.up(MOD);
       await p.keyboard.press("Enter");
       await p.keyboard.type("@Cl");
       await p.waitForSelector(".cm-tooltip-autocomplete");
@@ -483,11 +494,11 @@ try {
         await p.waitForFunction(() => !!document.querySelector(".mermaid-diagram")?.shadowRoot?.querySelector("svg"));
         await p.waitForSelector(".dataview-block table");
         await shot(p, `${tag}-16-diagram`);
-        await p.keyboard.down("Meta");
+        await p.keyboard.down(MOD);
         await p.keyboard.down("Shift");
         await p.keyboard.press("f");
         await p.keyboard.up("Shift");
-        await p.keyboard.up("Meta");
+        await p.keyboard.up(MOD);
         const q = await p.waitForSelector(".search-panel input");
         await q!.type("worktops");
         await p.waitForSelector(".search-results li");
@@ -603,6 +614,17 @@ try {
       await p.waitForSelector(".cm-content");
       await Bun.sleep(800);
       await shot(p, `${tag}-10b-typed-note`);
+      // The same properties in a narrow note column: a small window with both panels open, and
+      // the smallest iPhone. Names and dates fit or end in "…", never cut off mid-word.
+      const vp = p.viewport()!;
+      await p.setViewport(device === "phone" ? { ...vp, width: 320 } : { ...vp, width: 880 });
+      if (device === "laptop") {
+        if (!(await p.$(".app.left-open"))) await p.click('button[aria-label="Files"]');
+        if (!(await p.$(".app.right-open"))) await p.click('button[aria-label="Side panel"]');
+      }
+      await Bun.sleep(600);
+      await shot(p, `${tag}-10e-narrow-properties`);
+      await p.setViewport(vp);
       await p.goto(`${BASE}/v/${vaultId}/n/${kitchen.id}`, { waitUntil: "load" });
       await p.waitForSelector(".cm-content");
       await Bun.sleep(500);
@@ -666,9 +688,9 @@ try {
       await shot(p, `${tag}-7d-website-builder`);
       await p.keyboard.press("Escape");
       await p.evaluate(() => document.querySelector<HTMLElement>(".modal-backdrop")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-      await p.keyboard.down("Meta");
+      await p.keyboard.down(MOD);
       await p.keyboard.press("k");
-      await p.keyboard.up("Meta");
+      await p.keyboard.up(MOD);
       if (device === "laptop") {
         await p.waitForSelector(".palette input");
         await p.keyboard.type("add an ai");
@@ -729,9 +751,9 @@ try {
     }, files);
     await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".login-card button")].find((b) => b.textContent?.includes("Open a folder"))!.click());
     await p.waitForSelector(".sidebar .tree-row.note");
-    await p.keyboard.down("Meta");
+    await p.keyboard.down(MOD);
     await p.keyboard.press("o");
-    await p.keyboard.up("Meta");
+    await p.keyboard.up(MOD);
     await p.waitForSelector(".switcher input");
     await p.keyboard.type("Plot plan");
     await Bun.sleep(200);

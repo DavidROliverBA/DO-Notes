@@ -1,7 +1,8 @@
 // Drag notes and folders in the file tree, with a mouse or a finger. Pointer events rather than
 // HTML5 drag-and-drop, which iPhone Safari doesn't support reliably. A mouse drag starts after a
 // few pixels of movement; a touch drag starts after a long press, so a plain swipe still scrolls.
-// Drop targets are elements with data-drop="<folder path>" ("" is the vault root).
+// Drop targets are elements with data-drop="<folder path>" ("" is the vault root); the explorer
+// (F42) uses its own targets and rule (`accept`), and reads whether ⌥ was held at the drop.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type DragItem, moveTarget } from "./move";
@@ -22,7 +23,7 @@ interface Pending {
 
 /** bind(item, label) goes on each draggable row; drag and over say what's moving and where it
  *  would land; ghost is the floating label to render. */
-export function useTreeDrag(opts: { enabled: boolean; onDrop: (item: DragItem, folder: string) => void }) {
+export function useTreeDrag(opts: { enabled: boolean; onDrop: (item: DragItem, folder: string, how: { alt: boolean }) => void; accept?: (item: DragItem, target: string) => boolean }) {
   const pending = useRef<Pending | null>(null);
   const overRef = useRef<string | null>(null);
   const suppressClick = useRef(false);
@@ -78,9 +79,12 @@ export function useTreeDrag(opts: { enabled: boolean; onDrop: (item: DragItem, f
       setPos({ x: e.clientX, y: e.clientY });
       const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-drop]");
       const folder = target ? (target.dataset.drop ?? null) : null;
-      setOver(folder !== null && moveTarget(p.item, folder) !== null ? folder : null);
-      // Scroll the tree when dragging near its top or bottom edge.
-      const scroller = target?.closest(".sidebar-scroll") ?? document.querySelector(".sidebar-scroll");
+      const ok = optsRef.current.accept ?? ((item: DragItem, f: string) => moveTarget(item, f) !== null);
+      setOver(folder !== null && ok(p.item, folder) ? folder : null);
+      // Scroll the tree when dragging near its top or bottom edge: the tree's own area, or the
+      // whole panel in a short window (styles/sidebar.css), whichever is the one that scrolls.
+      const area = target?.closest(".sidebar-scroll") ?? document.querySelector(".sidebar-scroll");
+      const scroller = area && area.scrollHeight <= area.clientHeight ? (area.closest(".sidebar") ?? area) : area;
       if (scroller) {
         const r = scroller.getBoundingClientRect();
         if (e.clientY < r.top + 32) scroller.scrollBy(0, -12);
@@ -88,14 +92,14 @@ export function useTreeDrag(opts: { enabled: boolean; onDrop: (item: DragItem, f
       }
     }
 
-    function onUp() {
+    function onUp(e: PointerEvent) {
       const p = pending.current;
       const folder = overRef.current;
       if (p?.active) {
         // The click that follows pointerup would otherwise open the dragged note or fold the folder.
         suppressClick.current = true;
         setTimeout(() => (suppressClick.current = false), 50);
-        if (folder !== null) optsRef.current.onDrop(p.item, folder);
+        if (folder !== null) optsRef.current.onDrop(p.item, folder, { alt: e.altKey });
       }
       cleanup();
     }

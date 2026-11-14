@@ -1,6 +1,7 @@
-// Import from Day One (F24, release 2): its JSON export (a zip of one .json per journal, with
-// photos/, videos/, audios/ and pdfs/ folders) becomes journal entries in the collection's daily
-// notes, as New journal entry writes them: `### HH:MM` under `## Journal` in
+// Import from Day One (F24, release 2) or Journey: Day One's JSON export (a zip of one .json per
+// journal, with photos/, videos/, audios/ and pdfs/ folders), or Journey's (a zip of one .json per
+// entry, its HTML text, `date_journal` in milliseconds, its time zone, tags and photo files beside
+// it), becomes journal entries in the collection's daily notes, as New journal entry writes them: `### HH:MM` under `## Journal` in
 // Daily/YYYY-MM-DD.md, by the time where the entry was written. Day One's first-line titles
 // become bold (a heading would end the Journal section), its backslash escapes are taken out, its
 // tags follow the entry as #tags, and its photos and files are stored as attachments and
@@ -11,6 +12,7 @@
 // one per day, so an open daily note keeps its typing.
 
 import { strFromU8, unzipSync } from "fflate";
+import { htmlToMarkdown } from "./article";
 import { HttpError, type User } from "./auth";
 import { sql } from "./db";
 import { addToJournal, dailyNotePath, entriesIn, newDailyNote } from "./journal";
@@ -23,7 +25,7 @@ import { mimeFor } from "./transfer";
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_EXPANDED = 256 * 1024 * 1024;
 const MAX_FILES = 50_000;
-const MEDIA_FOLDER = "attachments/Day One";
+export type JournalSource = "Day One" | "Journey";
 
 export interface DayOneEntry {
   uuid: string;
@@ -40,6 +42,8 @@ interface Media {
   identifier: string;
   md5?: string;
   type?: string;
+  /** Journey: the photo's file name in the export. */
+  file?: string;
 }
 
 /** The day and time an entry was written, where it was written (else the server's zone). */
@@ -80,10 +84,39 @@ export function entryMarkdown(e: DayOneEntry, media: Map<string, string> = new M
   return t;
 }
 
+/** A Journey entry, as its export writes it. */
+export interface JourneyEntry {
+  id?: string;
+  date_journal: number;
+  timezone?: string;
+  text: string;
+  tags?: string[];
+  photos?: string[];
+}
+
+const isHtml = (t: string) => /<\/?(p|div|br|span|b|i|u|em|strong|ul|ol|li|h[1-6]|blockquote|a)\b[^>]*>/i.test(t);
+/** A file name as the identifier the attachment step matches (letters, digits and hyphens). */
+const ident = (file: string) => `journey-${file.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9-]/g, "-")}`;
+
+/** A Journey entry in Day One's shape, its photos after its text, so one importer does both. Pure. */
+export function fromJourney(j: JourneyEntry): DayOneEntry {
+  const photos = (j.photos ?? []).filter((p): p is string => typeof p === "string" && !!p.trim());
+  const words = isHtml(j.text) ? htmlToMarkdown(j.text) : j.text;
+  return {
+    uuid: String(j.id ?? j.date_journal),
+    creationDate: new Date(j.date_journal).toISOString(),
+    timeZone: j.timezone?.trim() || undefined,
+    text: [words, ...photos.map((p) => `![](dayone-moment://${ident(p)})`)].filter((x) => x.trim()).join("\n\n"),
+    tags: (j.tags ?? []).filter((t): t is string => typeof t === "string"),
+    photos: photos.map((p) => ({ identifier: ident(p), file: p })),
+  };
+}
+
 /** The entries in an export (a zip, or one journal's .json) and its media files by identifier. */
-export function readExport(name: string, data: Uint8Array): { entries: DayOneEntry[]; files: Map<string, { name: string; data: Uint8Array }> } {
+export function readExport(name: string, data: Uint8Array): { source: JournalSource; entries: DayOneEntry[]; files: Map<string, { name: string; data: Uint8Array }> } {
   const json: Uint8Array[] = [];
   const byMd5 = new Map<string, { name: string; data: Uint8Array }>();
+  const byName = new Map<string, { name: string; data: Uint8Array }>();
   if (/\.json$/i.test(name)) json.push(data);
   else {
     let total = 0;
@@ -101,7 +134,7 @@ export function readExport(name: string, data: Uint8Array): { entries: DayOneEnt
       });
     } catch (e) {
       if (e instanceof HttpError) throw e;
-      throw new HttpError(400, "That isn't a zip file. In Day One, choose Export → JSON, and import the zip it makes.");
+      throw new HttpError(400, "That isn't a zip file. In Day One, choose Export → JSON; in Journey, Export to ZIP. Then import the zip it makes.");
     }
     for (const [path, bytes] of Object.entries(unzipped)) {
       const base = path.split("/").pop()!;
@@ -109,10 +142,12 @@ export function readExport(name: string, data: Uint8Array): { entries: DayOneEnt
       else {
         const m = /^([0-9a-f]{32})\.[a-z0-9]+$/i.exec(base);
         if (m) byMd5.set(m[1]!.toLowerCase(), { name: base, data: bytes });
+        byName.set(base, { name: base, data: bytes });
       }
     }
   }
   const entries: DayOneEntry[] = [];
+  const journey: DayOneEntry[] = [];
   for (const j of json) {
     let parsed: any;
     try {
@@ -121,18 +156,26 @@ export function readExport(name: string, data: Uint8Array): { entries: DayOneEnt
       continue;
     }
     if (Array.isArray(parsed?.entries)) for (const e of parsed.entries) if (e && typeof e.creationDate === "string") entries.push(e);
+    if (typeof parsed?.date_journal === "number" && typeof parsed?.text === "string" && !Number.isNaN(new Date(parsed.date_journal).getTime())) journey.push(fromJourney(parsed));
   }
-  if (!entries.length) throw new HttpError(400, "No Day One entries found. In Day One, choose Export → JSON, and import the zip it makes.");
+  if (!entries.length && journey.length) {
+    const files = new Map<string, { name: string; data: Uint8Array }>();
+    for (const e of journey) for (const m of e.photos ?? []) if (m.file && byName.has(m.file)) files.set(m.identifier, byName.get(m.file)!);
+    return { source: "Journey", entries: journey, files };
+  }
+  if (!entries.length) throw new HttpError(400, "No Day One or Journey entries found. In Day One, choose Export → JSON; in Journey, Export to ZIP. Then import the zip it makes.");
   const files = new Map<string, { name: string; data: Uint8Array }>();
   for (const e of entries)
     for (const m of [...(e.photos ?? []), ...(e.videos ?? []), ...(e.audios ?? []), ...(e.pdfAttachments ?? [])]) {
       const f = m.md5 ? byMd5.get(m.md5.toLowerCase()) : undefined;
       if (f && m.identifier) files.set(m.identifier, f);
     }
-  return { entries, files };
+  return { source: "Day One", entries, files };
 }
 
 export interface ImportSummary {
+  /** Which app the export came from. */
+  source: JournalSource;
   entries: number;
   days: number;
   /** Empty in Day One, or nothing left once its attachments were missing. */
@@ -144,8 +187,9 @@ export interface ImportSummary {
 
 /** Import an export into a collection's daily notes; `dryRun` only counts. */
 export async function importDayOne(user: User, vaultId: number, name: string, data: Uint8Array, dryRun: boolean): Promise<ImportSummary> {
-  const { entries, files } = readExport(name, data);
-  const sum: ImportSummary = { entries: 0, days: 0, empty: 0, already: 0, files: 0 };
+  const { source, entries, files } = readExport(name, data);
+  const sum: ImportSummary = { source, entries: 0, days: 0, empty: 0, already: 0, files: 0 };
+  const mediaFolder = `attachments/${source}`;
 
   // Store each attachment once, by Day One's own name (its md5), reusing one already there.
   const stored = new Map<string, string>();
@@ -154,7 +198,7 @@ export async function importDayOne(user: User, vaultId: number, name: string, da
   for (const id of used) {
     const f = files.get(id);
     if (!f) continue;
-    const path = normalisePath(`${MEDIA_FOLDER}/${f.name}`, null);
+    const path = normalisePath(`${mediaFolder}/${f.name}`, null);
     if (!isAttachmentPath(path)) continue;
     stored.set(id, path);
   }

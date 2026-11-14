@@ -12,10 +12,12 @@ The buttons at the top right of a note switch between them.
 
 | View | What it shows |
 | --- | --- |
-| **Live Preview** (pencil) | The note formatted as you type. The line you're on shows its Markdown, so you can still edit it. |
-| **Source** (`</>`) | The plain Markdown, with colour. |
-| **Side by side** | Source on the left and the finished page on the right. Laptops only. |
-| **Reading** (book) | The finished page, read-only. Tick tasks and follow links. |
+| **Edit** (Live Preview) | The note formatted as you type. The line you're on shows its Markdown, so you can still edit it. |
+| **Source** | The plain Markdown, with colour. |
+| **Split** (side by side) | Source on the left and the finished page on the right. Laptops only. |
+| **Read** | The finished page, read-only. Tick tasks and follow links. |
+
+When a note starts with a heading that's just its title, such as `# Kitchen plan` in `Kitchen plan.md`, that heading isn't shown again under the title at the top. **Source** shows it, and it reappears if you change it so it no longer matches.
 
 ## Formatting
 
@@ -49,7 +51,7 @@ Click a closed callout's **›** to open it. Opening and closing it only changes
 
 ## Icon, cover and width
 
-From the note's **⋯** menu or `⌘K`:
+From the note's **⋯** menu (under **Add**) or `⌘K`:
 
 - **Icon…** puts an emoji beside the note's title, here and in the file list.
 - **Cover picture…** shows a picture across the top of the note: upload one, or use one on the web.
@@ -131,6 +133,15 @@ To give every note the whole window, click the **↔** button beside the view sw
 
 ## The note's ⋯ menu
 
-The **⋯** menu at the top of a note has what you can do with it: bookmark it, see its version history, download it as `.md`, copy a link to it, add a property, insert a picture or template, rename it, move it, or move it to Trash.
+The **⋯** menu at the top of a note has what you can do with it. At the top are the things you do most: **Bookmark**, **Comment…**, **Follow this note** and **Version history**. The rest are grouped, and a row with **›** opens its group beside it (rest the pointer on it, click it, or press → ; ← or Escape goes back). On the iPhone the group's items replace the list, with **‹ Back** at the top.
+
+- **Add**: a property, a relationship, a picture, a template, an icon or a cover picture, or a new journal entry.
+- **Share & export**: share it by link, publish it to Medium, send it to Longview, download it as `.md`, copy a wikilink to it or its id.
+- **Organise**: rename it, place it under another note, move it to a folder or another collection, or open it as a map.
+- **Floe**: update it or its diagrams from Floe, or open it there (only for notes from Floe).
+
+**Move to Trash** is always last. A group shows only what you can do with this note, and a group with only one thing in it shows that thing on its own. On the iPhone, **Source mode**, **Live preview** and **Focus mode** are at the top too.
 
 ![The note's ⋯ menu](images/note-menu.webp)
+
+![A group of the ⋯ menu open beside it](images/note-submenu.webp)

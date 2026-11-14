@@ -4,11 +4,12 @@
 // (web/lib/router.ts). It provide()s the app-wide actions to web/lib/commands.ts. VaultHome, at
 // the bottom, is the vault's start page.
 
-import { emptyCanvas, serialiseCanvas } from "../src/canvas";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MapView } from "./components/MapView";
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { normalisePath } from "../src/markdown";
 import { AiPanel, askInPanel } from "./components/AiPanel";
 import { importDayOne, weekReflection } from "./lib/journal";
+import { importFromRecall } from "./lib/recallImport";
 import { AssistantDialogHost, editAssistant } from "./components/AssistantDialog";
 import { CommandPalette, findCommands, runCommandSoon } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -16,6 +17,7 @@ import { Graph } from "./components/Graph";
 import { LocalGraph } from "./components/LocalGraph";
 import { graphUrl } from "./lib/graph";
 import { Icon } from "./ui/Icon";
+import { Menu } from "./ui/Menu";
 import { PanelToggle, setFilesBadge } from "./ui/PanelToggle";
 import { chooseDialog, Overlays, promptDialog, toast, toastError } from "./ui/overlays";
 import { RelationshipBuilderHost } from "./components/RelationshipBuilder";
@@ -32,6 +34,7 @@ import { isTypePath } from "../src/types";
 import { NewTypeDialog } from "./components/NewTypeDialog";
 import { TasksPage } from "./components/TasksPage";
 import { JournalPage } from "./components/JournalPage";
+import { ReviewPage } from "./components/ReviewPage";
 import { JournalEntryHost } from "./components/JournalEntry";
 import { BranchBar, filesBadge } from "./components/BranchBar";
 import { ChangesPage } from "./components/ChangesPage";
@@ -44,7 +47,7 @@ import { loadBookmarks } from "./lib/bookmarks";
 import { loadSavedSearches } from "./lib/savedSearches";
 import { focusModeOn, setFocusMode, useFocusMode } from "./lib/focusMode";
 import { useFullWidth } from "./lib/editorWidth";
-import { usePhoneChrome } from "./lib/phoneChrome";
+import { bindChrome } from "./lib/phoneChrome";
 import { Sidebar } from "./components/Sidebar";
 import { Trash } from "./components/Trash";
 import { HelpHost } from "./components/Help";
@@ -59,10 +62,14 @@ import { createTypedNote, loadTypes, typesState } from "./lib/types";
 import { allFolders } from "./lib/move";
 import { pickTemplate, templatesIn } from "./lib/templateActions";
 import { dailyPath, dailyTemplatePath, defaultDaily, fillTemplate, isoDay } from "./lib/templates";
-import { navigate, noteUrl, parseRoute, usePath } from "./lib/router";
+import { drawerState, navigate, noteUrl, parseRoute, useCanGoBack, usePath } from "./lib/router";
 import { NARROW, useNarrow } from "./lib/useNarrow";
 
 type Outline = { level: number; text: string; line: number }[];
+
+/** The collections, asked for before the session has answered (App), for Workspace's first load. */
+let earlyVaults: Promise<Vault[] | null> | null = null;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -86,6 +93,10 @@ export function App() {
     [],
   );
   useEffect(() => {
+    // The collections are asked for alongside the session, not after it: one round trip fewer
+    // before the first note shows, which is most of a second on a phone's connection. Signed
+    // out, it's refused and nothing comes of it.
+    earlyVaults = api<Vault[]>("/vaults").catch(() => null);
     void loadSession();
   }, []);
 
@@ -171,7 +182,13 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
   const vault = vaults?.find((v) => v.id === vaultId) ?? null;
   const canWrite = vault ? vault.role !== "viewer" : false;
 
-  const loadVaults = useCallback(() => api<Vault[]>("/vaults").then((v) => (setVaultList(v), setVaults(v))), []);
+  const loadVaults = useCallback(async () => {
+    const early = await earlyVaults;
+    earlyVaults = null; // the head start is for the first load only
+    const v = early ?? (await api<Vault[]>("/vaults"));
+    setVaultList(v);
+    setVaults(v);
+  }, []);
   useEffect(() => {
     void loadVaults();
     void loadAssistants().catch(() => {}); // so @name offers them at the first keystroke
@@ -232,9 +249,11 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
           api<string[]>(`/vaults/${vaultId}/folders`),
         ]);
         if (shownVault.current !== vaultId) return;
-        setNotes(n);
-        setTags(t);
-        setFolders(f);
+        // A list that came back the same keeps the array it had, so nothing that depends on it
+        // (the file tree, the tag list, the panels) draws or fetches again.
+        setNotes((was) => (same(was, n) ? was : n));
+        setTags((was) => (same(was, t) ? was : t));
+        setFolders((was) => (same(was, f) ? was : f));
         setLoadedFor(vaultId);
         loadFailed.current = false;
       } catch (e) {
@@ -253,15 +272,27 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
     setFolders([]);
     void loadNotes();
     let timer: Timer | undefined;
+    let soon = false; // a refresh for someone else's change is already on its way
+    const me = session.user?.id;
     const es = new EventSource(`/api/vaults/${vaultId}/events`);
     es.onmessage = (m) => {
       // Comments (L3) change nothing in the file list: tell the open note and side panel instead.
+      let own: { type?: string; by?: number } = {};
       try {
-        const e = JSON.parse(m.data) as { type?: string; noteId?: number };
+        const e = JSON.parse(m.data) as { type?: string; noteId?: number; by?: number };
+        own = e;
         if (e.type === "comments.changed") return void window.dispatchEvent(new CustomEvent("cp:comments", { detail: e.noteId }));
+        // The map's order and places (F42) change nothing in the file list either.
+        if (e.type === "map.changed") return void window.dispatchEvent(new CustomEvent("cp:map-changed", { detail: (e as { by?: number }).by }));
       } catch {}
+      // The lists are fetched again a moment after a change. This person's own typing is saved
+      // every second or so while they write, and each save says so here too: those wait until
+      // the writing has paused, so a phone isn't fetching every list between sentences.
+      const mine = own.type === "note.updated" && own.by === me;
+      if (mine && soon) return;
       clearTimeout(timer);
-      timer = setTimeout(() => void loadNotes(true), 400);
+      soon = !mine;
+      timer = setTimeout(() => ((soon = false), void loadNotes(true)), mine ? 5000 : 400);
     };
     // EventSource reconnects by itself; refetch when it does, in case we missed events.
     es.onopen = () => void loadNotes(true);
@@ -298,13 +329,6 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
     },
     [vaultId, narrow],
   );
-
-  // A board (F11): a .canvas note, named first since it starts empty.
-  const newBoard = async () => {
-    const name = await promptDialog({ title: "New board", label: "Name", placeholder: "Ideas", action: "Create" });
-    if (!name) return;
-    void createNote(`${name.replace(/\.canvas$/i, "")}.canvas`, serialiseCanvas(emptyCanvas()));
-  };
 
   const newNote = (folder?: string) => {
     const base = folder ? `${folder}/Untitled` : "Untitled";
@@ -498,6 +522,98 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
     if (!narrow) localStorage.setItem("cp:left", open ? "1" : "0");
   };
   const toggleLeft = () => setLeft(!leftOpen);
+  // On a phone an open drawer is somewhere you've gone: Back (the swipe from the screen's left
+  // edge, in the app) closes it instead of leaving the page behind it, and so does a swipe the
+  // way it came in. It holds a history entry while it's open (web/lib/router.ts knows it).
+  // The file tree behind a closed drawer isn't drawn (Sidebar), from a moment after it closes so
+  // it doesn't empty while sliding away.
+  const [sidebarAsleep, setSidebarAsleep] = useState(() => narrow && !leftOpen);
+  useEffect(() => {
+    if (!narrow || leftOpen) return setSidebarAsleep(false);
+    const t = setTimeout(() => setSidebarAsleep(true), 400);
+    return () => clearTimeout(t);
+  }, [narrow, leftOpen]);
+  const canGoBack = useCanGoBack();
+  // Pull to refresh on the pages that are lists (home, a type, Tasks, Journal, Review, Changes):
+  // pulled down from the top, the collection's lists are fetched again and the page starts afresh.
+  // A note needs none: its text is live.
+  const pullRef = useRef<HTMLDivElement>(null);
+  const [refreshed, setRefreshed] = useState(0);
+  useEffect(() => {
+    if (!narrow) return;
+    const NEED = 70;
+    let from: { y: number; el: HTMLElement } | null = null;
+    let by = 0;
+    const show = (px: number, spin = false) => {
+      const el = pullRef.current;
+      if (!el) return;
+      el.style.opacity = String(Math.min(1, px / NEED));
+      el.style.transform = `translate(-50%, ${Math.min(px, NEED + 20) - 44}px) rotate(${px * 3}deg)`;
+      el.classList.toggle("spinning", spin);
+    };
+    const down = (e: TouchEvent) => {
+      const el = (e.target as Element | null)?.closest?.<HTMLElement>(".type-body, .vault-home-body");
+      from = el && el.scrollTop <= 0 && e.touches.length === 1 && !document.querySelector(".modal-backdrop, .menu") ? { y: e.touches[0]!.clientY, el } : null;
+      by = 0;
+    };
+    const move = (e: TouchEvent) => {
+      if (!from) return;
+      by = (e.touches[0]!.clientY - from.y) / 2; // it resists, as a pulled list does
+      if (by < 0 || from.el.scrollTop > 0) return void ((from = null), show(0));
+      show(by);
+    };
+    const up = () => {
+      if (!from) return;
+      from = null;
+      if (by < NEED) return show(0);
+      show(NEED, true);
+      void Promise.all([loadNotes(true), loadVaults().catch(() => {})]).finally(() => {
+        setRefreshed((n) => n + 1);
+        show(0);
+      });
+    };
+    document.addEventListener("touchstart", down, { passive: true });
+    document.addEventListener("touchmove", move, { passive: true });
+    document.addEventListener("touchend", up, { passive: true });
+    document.addEventListener("touchcancel", up, { passive: true });
+    return () => {
+      document.removeEventListener("touchstart", down);
+      document.removeEventListener("touchmove", move);
+      document.removeEventListener("touchend", up);
+      document.removeEventListener("touchcancel", up);
+    };
+  }, [narrow, loadNotes, loadVaults]);
+  const drawerOpen = narrow && (leftOpen || rightOpen);
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const close = () => (setLeftOpen(false), setRightOpen(false));
+    history.pushState(drawerState(), "");
+    window.addEventListener("popstate", close);
+    let from: { x: number; y: number; at: number } | null = null;
+    const down = (e: TouchEvent) => {
+      const t = e.target as Element | null;
+      // Not from something that scrolls sideways or takes text itself.
+      from = t?.closest?.("pre, table, input, textarea, .cm-editor, .graph-canvas") ? null : { x: e.touches[0]!.clientX, y: e.touches[0]!.clientY, at: performance.now() };
+    };
+    const up = (e: TouchEvent) => {
+      if (!from) return;
+      const dx = e.changedTouches[0]!.clientX - from.x;
+      const dy = e.changedTouches[0]!.clientY - from.y;
+      // A quick, mostly sideways swipe (a long press that then drags is moving a note).
+      const quick = performance.now() - from.at < 400;
+      from = null;
+      if (quick && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy) && (leftOpen ? dx < 0 : dx > 0)) close();
+    };
+    document.addEventListener("touchstart", down, { passive: true });
+    document.addEventListener("touchend", up, { passive: true });
+    return () => {
+      window.removeEventListener("popstate", close);
+      document.removeEventListener("touchstart", down);
+      document.removeEventListener("touchend", up);
+      // Closed some other way (the scrim, a choice): its history entry goes too.
+      if (history.state?.cpDrawer) history.back();
+    };
+  }, [drawerOpen, leftOpen]);
   const setRight = (open: boolean) => {
     setRightOpen(open);
     if (!narrow) localStorage.setItem("cp:right", open ? "1" : "0");
@@ -537,7 +653,9 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
 
   // A GitHub vault's branch (F14): the bar, the changes page and the PR dialog share one status.
   const git = useGit(vault?.git_repo ? vault.id : null, notes);
-  const phoneChrome = usePhoneChrome();
+  // The phone's tucked-away header and find button (web/lib/phoneChrome.ts), without a render.
+  const appRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => bindChrome(appRef.current));
   // On a phone the branch bar is in the Files drawer: a dot on the Files button stands in for it.
   useEffect(() => setFilesBadge(narrow && vault?.git_repo ? filesBadge(git) : null), [narrow, vault?.git_repo, git]);
   // The tab says where you are: the note, the collection, the library.
@@ -557,16 +675,17 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
       findNote: () => setSwitcher(true),
       search: () => (setTab("search"), setLeft(true)),
       graph: () => (navigate(`/v/${vault.id}/graph`), onNoteViewNav()),
+      map: () => (navigate(`/v/${vault.id}/map`), onNoteViewNav()),
       graphHere: noteId ? () => (navigate(graphUrl(vault.id, { note: noteId })), onNoteViewNav()) : null,
       tasks: () => (navigate(`/v/${vault.id}/tasks`), onNoteViewNav()),
       journal: () => (navigate(`/v/${vault.id}/journal`), onNoteViewNav()),
+      review: () => (navigate(`/v/${vault.id}/review`), onNoteViewNav()),
       home: () => navigate(`/v/${vault.id}`),
       today: () => void daily(),
       newNote: () => newNote(),
       newFromTemplate: () => void newFromTemplate(),
       newTyped: (t) => void newTyped(t),
       newType: () => void newType(),
-      newBoard: () => void newBoard(),
       saveLink: () => void saveLink(),
       isAdmin: !!session.user!.is_admin,
       trash: () => setTrash(true),
@@ -574,6 +693,7 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
       toggleRight,
       openNote: openNoteByName,
       askAi,
+      importRecall: () => void importFromRecall(vault),
       importDayOne: () => void importDayOne(vault).then((done) => done && (navigate(`/v/${vault.id}/journal`), onNoteViewNav())),
       reflect: () => void reflect(),
       addAssistant: () => void editAssistant(),
@@ -621,10 +741,12 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
   const showRight = rightOpen && (onNote || tabShown === "ai");
 
   return (
-    <div className={`app${focus && onNote ? " focus-mode" : ""}${fullWidth ? " full-width" : ""}${online ? "" : " offline"}${ready ? " ready" : ""}${leftOpen ? " left-open" : ""}${showRight ? " right-open" : ""}${tabShown === "ai" ? " right-ai" : ""}${phoneChrome.hidden ? " chrome-hidden" : ""}${phoneChrome.typing ? " typing" : ""}`}
+    <div className={`app${focus && onNote ? " focus-mode" : ""}${fullWidth ? " full-width" : ""}${online ? "" : " offline"}${ready ? " ready" : ""}${leftOpen ? " left-open" : ""}${showRight ? " right-open" : ""}${tabShown === "ai" ? " right-ai" : ""}`}
+      ref={appRef}
       style={narrow ? undefined : ({ "--sidebar-w": `${widths.left}px`, "--right-w": `${widths.right}px` } as CSSProperties)}
     >
       <Sidebar
+        asleep={sidebarAsleep}
         session={session}
         vaults={vaults}
         vault={vault}
@@ -653,7 +775,7 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
 
       <main className="main">
         {!narrow && branchBar}
-        <ErrorBoundary resetKey={path}>
+        <ErrorBoundary key={refreshed} resetKey={path}>
         {route.page === "note" && noteId && (
           <NoteView
             key={noteId}
@@ -663,6 +785,7 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
             instance={session.instance}
             cloud={!!vault.cloud}
             notes={notes}
+            canWrite={vault.role !== "viewer"}
             tags={tagNames}
             folders={folderList}
             onMoved={() => void loadNotes()}
@@ -693,6 +816,7 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
         {route.page === "journal" && (
           <JournalPage vault={vault} notes={notes} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} onNavigate={onNoteViewNav} onDaily={(d) => void daily(d)} seq={journalSeq} />
         )}
+        {route.page === "review" && <ReviewPage vault={vault} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} onNavigate={onNoteViewNav} />}
         {route.page === "changes" && (
           <ChangesPage vault={vault} notes={notes} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} onNavigate={onNoteViewNav} onPullRequest={() => setPrDialog(true)} />
         )}
@@ -708,6 +832,7 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
             onNavigate={onNoteViewNav}
           />
         )}
+        {route.page === "map" && <MapView vaultId={vault.id} notes={notes} canWrite={canWrite} leftOpen={leftOpen} onToggleLeft={toggleLeft} />}
         {route.page === "graph" && <Graph vaultId={vault.id} vaultName={vault.name} notes={notes} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} />}
         {route.page === "vault" && (
           <VaultHome
@@ -763,7 +888,8 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
             )}
           </div>
         )}
-        {onNote && tabShown === "links" && (
+        {/* On a phone the closed drawer isn't drawn at all, so it doesn't fetch behind the note. */}
+        {onNote && tabShown === "links" && (showRight || !narrow) && (
           <RightPanel
             vaultId={vault.id}
             canWrite={canWrite}
@@ -786,6 +912,33 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
         <button className="fab" onClick={() => setSwitcher(true)} aria-label="Find a note">
           <Icon name="search" size={22} />
         </button>
+      )}
+      {/* Back, by thumb, when there's a page of the app to go back to (the edge swipe does the
+          same in the app; a browser has its own). */}
+      {narrow && canGoBack && (
+        <button className="fab fab-back" onClick={() => history.back()} aria-label="Back">
+          <Icon name="chevron-left" size={22} />
+        </button>
+      )}
+      {/* Pulled down from the top of a page: its lists are fetched again. */}
+      <div className="pull-refresh" ref={pullRef} aria-hidden="true">
+        <Icon name="redo" size={18} />
+      </div>
+      {/* The things started most often, by thumb: they were all in the header or the drawer. */}
+      {narrow && canWrite && (
+        <Menu
+          label="New"
+          icon="plus"
+          size={20}
+          className="fab fab-new"
+          items={[
+            { label: "New note", icon: "file", onSelect: () => newNote() },
+            { label: "Today's note", icon: "calendar", onSelect: () => void daily() },
+            { label: "Journal", icon: "book", onSelect: () => navigate(`/v/${vault.id}/journal?write=1`) },
+            { label: "Review saved articles", icon: "bookmark", onSelect: () => navigate(`/v/${vault.id}/review`) },
+            { label: "Tasks", icon: "check", onSelect: () => navigate(`/v/${vault.id}/tasks`) },
+          ]}
+        />
       )}
 
       {palette && <CommandPalette onClose={() => setPalette(false)} />}

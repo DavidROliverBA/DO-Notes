@@ -1,0 +1,161 @@
+/* ── touch screens ──────────────────────────────────────────────────────────────── */
+/* What a finger needs that a mouse doesn't, whatever the width (an iPhone on its side and an
+   iPad are touch screens too). Loaded last, after phone.css, so it wins. */
+
+/* A double tap is two taps, not a zoom: ticking tasks or pressing Again twice quickly used to
+   zoom the page. Pinching still zooms, for anyone who needs the text bigger. */
+html {
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+@media (pointer: coarse) {
+  /* iOS zooms the page when a box with text under 16px takes focus, and never zooms back. Many
+     boxes set their own smaller size, so this is the one rule over all of them. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select,
+  textarea {
+    font-size: var(--text-input) !important;
+  }
+
+  /* Buttons a finger presses: at least --tap high (principle 4). The small ones inside text and
+     widgets keep their size and get a bigger target instead (below). */
+  .type-body button:not(.link, .pill-x, .swatch, .chip),
+  .vault-home-body button:not(.link),
+  .tasks-page > header button,
+  .type-page > header button,
+  .tour-card button,
+  .tour-offer-card button,
+  .toast button,
+  .search-save,
+  .type-editor button:not(.pill-x, .swatch),
+  .type-editor select,
+  .type-body select,
+  .settings select,
+  .sidebar select {
+    min-height: var(--tap);
+  }
+  .toast button,
+  .search-save {
+    min-width: var(--tap);
+    justify-content: center;
+  }
+  .row-actions button {
+    width: var(--tap);
+    height: var(--tap);
+  }
+  .chip {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+
+  /* Small things that must stay small where they sit: the target grows around them, unseen. */
+  .pill-x,
+  .swatch,
+  .props-toggle,
+  .props-yaml,
+  .title-button,
+  .type-chip,
+  .review-card h2 .link,
+  .task-list .link,
+  .cm-fold-chevron,
+  .cm-lp-codebar button {
+    position: relative;
+  }
+  .pill-x::after,
+  .swatch::after,
+  .props-toggle::after,
+  .props-yaml::after,
+  .title-button::after,
+  .type-chip::after,
+  .review-card h2 .link::after,
+  .task-list .link::after,
+  .cm-fold-chevron::after,
+  .cm-lp-codebar button::after {
+    content: "";
+    position: absolute;
+    inset: -10px -8px;
+  }
+  .swatch {
+    width: 28px;
+    height: 28px;
+  }
+
+  /* Ticking a task is the most-tapped thing there is: a bigger box, and on the Tasks page the
+     whole row's left end takes the tap. */
+  .task-list li {
+    position: relative;
+    min-height: var(--tap);
+    align-items: center;
+  }
+  .task-list input[type="checkbox"] {
+    width: 22px;
+    height: 22px;
+    flex: none;
+    margin: 0 10px 0 0;
+    position: relative;
+  }
+  .task-list input[type="checkbox"]::after,
+  .markdown input[type="checkbox"]::after,
+  .live-preview .cm-lp-task::after {
+    content: "";
+    position: absolute;
+    inset: -11px;
+  }
+  .markdown input[type="checkbox"],
+  .live-preview .cm-lp-task {
+    position: relative;
+    width: 1.25em;
+    height: 1.25em;
+  }
+
+  /* Calendar days */
+  .calendar-grid button {
+    min-height: var(--tap);
+  }
+}
+
+/* Left and right safe areas: an iPhone on its side has the notch and the round corners there
+   (viewport-fit=cover, and the app's web view doesn't inset the page itself). */
+.app {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+.format-bar {
+  padding-left: max(6px, env(safe-area-inset-left));
+  padding-right: max(6px, env(safe-area-inset-right));
+}
+
+/* Pull to refresh (App.tsx): the mark that comes down with the pull, and turns while it loads. */
+.pull-refresh {
+  position: fixed;
+  top: env(safe-area-inset-top);
+  left: 50%;
+  z-index: var(--z-toast);
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  color: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -44px);
+}
+.pull-refresh.spinning .icon {
+  animation: pull-spin var(--dur-loop) linear infinite;
+}
+@keyframes pull-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* A task being swiped to tick it (TasksPage). */
+.task-list li.swiping {
+  background: var(--accent-soft);
+}

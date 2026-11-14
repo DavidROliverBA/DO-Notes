@@ -4,20 +4,20 @@ standalone: true
 ---
 # Organising notes
 
-Use folders when a note belongs in one place, tags when it belongs to several groups, and links and [types](types.md) for everything in between. To lay notes out side by side and draw how they connect, put them on a [board](boards.md).
+Use folders when a note belongs in one place, tags when it belongs to several groups, and links and [types](types.md) for everything in between. To see notes placed by their relationships instead of folders, switch the file panel to **Relationships** (see [Placing notes](placing.md)), and to lay them out side by side and draw how they connect, open [the map](map.md).
 
 ![The file panel with folders open](images/file-panel.webp)
 
 ## Folders
 
 - **Make a folder** with the folder button at the top of the file panel. Folders can hold folders.
-- **Move notes and folders** by dragging them onto a folder, or onto empty space to move them to the top. On a phone, press and hold, then drag. **Move to…** in a note's ⋯ menu does the same.
+- **Move notes and folders** by dragging them onto a folder, or onto empty space to move them to the top. On a phone, press and hold, then drag. **Move to…** in a note's ⋯ menu (under **Organise**) does the same.
 - **Rename or move a folder** and everything inside goes with it. An empty folder can be deleted.
 - **Sort** the notes by name, last changed first or newest first, with the list button beside *Folders*.
 
 ## Another collection
 
-**Copy to another collection…** and **Move to another collection…** are in a note's ⋯ menu and in a folder's menu, when you have another collection you can add notes to. Pick the collection, then the folder there. A GitHub collection works like any other: what arrives shows as changes to send.
+**Copy to another collection…** and **Move to another collection…** are in a note's ⋯ menu (under **Organise**) and in a folder's menu, when you have another collection you can add notes to. Pick the collection, then the folder there. A GitHub collection works like any other: what arrives shows as changes to send.
 
 - **What comes along:** pictures and files the notes embed, and everything inside a folder. If a note has a [type](types.md) the other collection hasn't got, the type comes too.
 - **A name already taken** keeps both: the new one becomes "Plan 1". A different picture with the same name is renamed, and the note points at the new name.

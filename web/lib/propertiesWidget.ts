@@ -23,6 +23,10 @@ const TYPES: [PropType, string][] = [
   ["date", "Date"],
 ];
 
+/** On a phone the panel starts folded to its heading (it filled a third of the screen); once
+ *  opened it stays open while the page is open, since every edit rebuilds it. */
+let unfolded = false;
+
 /** After an edit rebuilds the panel, put focus back where the person was typing. */
 let refocus: { selector: string } | null = null;
 
@@ -48,6 +52,13 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   const e = document.createElement(tag);
   Object.assign(e, props);
   for (const k of kids) e.append(k);
+  return e;
+}
+
+/** A name, a tag or a link isn't prose: the iPhone keyboard doesn't capitalise or "correct" it. */
+function literal<T extends HTMLElement>(e: T): T {
+  e.setAttribute("autocapitalize", "off");
+  e.setAttribute("autocorrect", "off");
   return e;
 }
 
@@ -77,11 +88,24 @@ export class PropertiesWidget extends WidgetType {
     const props = readProps(this.yaml) ?? [];
     const ro = this.readOnly;
     const root = el("div", { className: "cm-lp-block cm-lp-properties cm-lp-props" });
+    const shown = props.filter((p) => p.key !== "id").length;
     const head = el("div", { className: "props-head" }, el("span", { textContent: "Properties" }));
+    // Only on a phone (format-bar.css's touch query): fold and unfold.
+    const toggle = el("button", { className: "props-toggle", type: "button" });
+    const setFolded = (folded: boolean) => {
+      root.classList.toggle("folded", folded);
+      toggle.textContent = folded ? `${shown} ${shown === 1 ? "property" : "properties"} · Show` : "Hide";
+      toggle.setAttribute("aria-expanded", String(!folded));
+    };
+    toggle.onclick = () => {
+      unfolded = root.classList.contains("folded");
+      setFolded(!unfolded);
+    };
     const yamlBtn = el("button", { className: "props-yaml", type: "button", textContent: "Edit YAML" });
     yamlBtn.onclick = () => this.onEditYaml(view);
-    head.append(yamlBtn);
+    head.append(toggle, yamlBtn);
     root.append(head);
+    setFolded(!unfolded);
 
     // The AI-XF id (F9) is kept out of sight: ⌘K or ⋯ → Copy the note's id.
     for (const p of props) if (p.key !== "id") root.append(this.row(view, p, ro));
@@ -89,7 +113,7 @@ export class PropertiesWidget extends WidgetType {
     for (const s of this.schema) if (!props.some((p) => p.key === s.name)) root.append(this.ghostRow(view, s, ro));
 
     if (!ro) {
-      const name = el("input", { className: "prop-new-key", placeholder: "Add property", autocomplete: "off", spellcheck: false });
+      const name = literal(el("input", { className: "prop-new-key", placeholder: "Add property", autocomplete: "off", spellcheck: false }));
       const type = el("select", { className: "prop-new-type", title: "Type" });
       for (const [v, label] of TYPES) type.append(el("option", { value: v, textContent: label }));
       const add = () => {
@@ -124,7 +148,9 @@ export class PropertiesWidget extends WidgetType {
   private row(view: EditorView, p: Prop, ro: boolean) {
     const row = el("div", { className: `prop-row prop-${p.type}` });
     row.dataset.key = p.key;
-    const key = el("input", { className: "prop-key", value: p.key, disabled: ro, spellcheck: false, title: "Rename" });
+    // The whole name on hover (a narrow column ends it in "…"); focus shows it all to edit.
+    const key = literal(el("input", { className: "prop-key", value: p.key, disabled: ro, spellcheck: false, title: p.key }));
+    key.setAttribute("aria-label", `Property name: ${p.key}`);
     key.onchange = () => {
       const to = key.value.trim();
       if (!to) return void (key.value = p.key);
@@ -146,7 +172,7 @@ export class PropertiesWidget extends WidgetType {
   private ghostRow(view: EditorView, s: TypeProp, ro: boolean) {
     const row = el("div", { className: `prop-row prop-ghost prop-${s.kind}` });
     row.dataset.key = s.name;
-    row.append(el("span", { className: "prop-key", textContent: s.name }));
+    row.append(el("span", { className: "prop-key", textContent: s.name, title: s.name }));
     const empty: PropValue = s.kind === "checkbox" ? false : s.kind === "list" || (s.kind === "relation" && s.many) ? [] : null;
     row.append(this.valueEditor(view, { key: s.name, type: s.kind === "checkbox" ? "checkbox" : s.kind === "list" ? "list" : s.kind === "number" ? "number" : s.kind === "date" ? "date" : "text", value: empty, readOnly: false }, ro));
     return row;
@@ -263,7 +289,7 @@ export class PropertiesWidget extends WidgetType {
       box.append(pill);
     });
     if (!ro) {
-      const input = el("input", { className: "prop-input prop-pill-input", placeholder: items.length ? "" : "Add…", spellcheck: false });
+      const input = literal(el("input", { className: "prop-input prop-pill-input", placeholder: items.length ? "" : "Add…", spellcheck: false }));
       input.setAttribute("aria-label", `Add to ${p.key}`);
       const addFrom = () => {
         const fresh = input.value

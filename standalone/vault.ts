@@ -9,7 +9,7 @@
 //   this tab, and "Download changes" saves them as a zip of the changed files.
 
 import { zipSync, strToU8 } from "fflate";
-import { extractTags, findWikiLinks, isAttachmentPath, normalisePath, normaliseTarget, parseFrontmatter, rewriteWikiLinks, titleFromPath } from "../src/markdown";
+import { extractTags, findWikiLinks, isAttachmentPath, normalisePath, normaliseTarget, parseFrontmatter, resolveFile, rewriteWikiLinks, titleFromPath } from "../src/markdown";
 import type { Note, NoteSummary } from "../web/lib/api";
 import { resolveLocal } from "../web/lib/links";
 
@@ -429,12 +429,13 @@ const TYPES: Record<string, string> = {
   pdf: "application/pdf", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm",
 };
 
-/** A URL for an attachment a note names: its path, or (as wikilinks allow) just its name. */
-export async function attachmentUrl(path: string, folder = current?.id): Promise<string | null> {
+/** A URL for an attachment a note names: its path, relative to the note (`from`, for ./ and ../),
+ *  or (as wikilinks allow) just its name; resolved as the server does (resolveFile). */
+export async function attachmentUrl(path: string, folder = current?.id, from = ""): Promise<string | null> {
   const f = folder === undefined ? undefined : folders.get(folder);
   if (!f) return null;
-  const key = path.toLowerCase().replace(/^\.?\//, "");
-  const hit = f.files.get(key) ?? [...f.files.values()].find((x) => x.path.toLowerCase().endsWith("/" + key));
+  const found = resolveFile([...f.files.values()].map((x) => x.path), from, path);
+  const hit = found ? f.files.get(found.toLowerCase()) : undefined;
   if (!hit) return null;
   let url = blobUrls.get(`${f.id}:${hit.path}`);
   if (!url) {

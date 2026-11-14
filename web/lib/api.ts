@@ -58,6 +58,8 @@ export interface Vault {
   folder?: string | null;
   /** In the cloud library, reached through this Mac (F23). */
   cloud?: boolean;
+  /** Its folders were turned into hub notes (F42 step 2): placed by relationships. */
+  relationships?: boolean;
   /** New notes get an AI-XF id (F9). */
   note_ids?: boolean;
   /** Your id in the cloud library, for a cloud collection (it differs from yours here). */

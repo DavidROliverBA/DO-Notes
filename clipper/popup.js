@@ -32,7 +32,7 @@ if (!ready?.ready) {
     if (r.ok) setTimeout(() => window.close(), 1200);
     else $("save").disabled = $("selection").disabled = false;
   };
-  $("save").onclick = () => go({ kind: "page", url: tab.url, title: tab.title });
+  $("save").onclick = () => go({ kind: "page", url: tab.url, title: tab.title, tabId: tab.id });
   $("selection").onclick = () => go({ kind: "selection", url: tab.url, title: tab.title, selection });
 }
 $("options").onclick = (e) => {

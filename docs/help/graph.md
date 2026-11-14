@@ -45,7 +45,7 @@ A date that can't be real (`2025-13-01`, `2025-02-30`) or a placeholder before t
 
 ## Around one note
 
-The side panel's **Graph** tab shows the open note in the middle with the notes it links to and from. **Show more** steps out to their links too, a step at a time, and **Show less** steps back. It follows you from note to note, on the iPhone too. The graph button in its bar opens the full graph around the note; so does `⌘K` → **This note in the graph**.
+The side panel's **Graph** tab shows the open note in the middle with the notes it links to and from. **Show more** steps out to their links too, a step at a time, and **Show less** steps back. It follows you from note to note, on the iPhone too. The graph button in its bar opens the full graph around the note; so does `⌘K` → **This note in the graph**. Rest the pointer on a note to see the names of its relationships along its links.
 
 ![The Graph tab in the side panel](images/graph-tab.webp)
 

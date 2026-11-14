@@ -47,7 +47,7 @@ export const PRESETS: Preset[] = [
     key: "longview",
     name: "Longview",
     slug: "longview",
-    address: () => "https://longview-qf8i.onrender.com/mcp",
+    address: () => settings.longviewMcp,
     auth: "token",
     tokenHelp: "Use one of Longview's read tokens (MCP_READ_TOKENS in its settings), never a token that can change Longview.",
     blurb: "Your knowledge base of AI news: events, entities and trends, all with sources.",

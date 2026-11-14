@@ -7,7 +7,7 @@ these live in `web/styles/overlays.css`.
 | Piece | Use it for | Notes |
 |---|---|---|
 | `Modal` | Any dialog or settings screen | Centred on a laptop, a bottom sheet on a phone. `size`: `small`, `normal`, `wide`. Escape and a click outside close only the top one; focus returns to where it was. |
-| `Menu` | Any "⋯" or action list | A popover on a laptop, an action sheet with Cancel on a phone. Items: `label`, `icon`, `onSelect` or `href`, `danger`, `hidden`. |
+| `Menu` | Any "⋯" or action list | A popover on a laptop, an action sheet with Cancel on a phone. Items: `label`, `icon`, `onSelect` or `href`, `danger`, `hidden`; `MENU_SEPARATOR` for a line; `submenu` for a group (one level): a flyout beside its row on a laptop (hover, click, Enter or →; ← or Escape back), the sheet's list with ‹ Back on a phone. |
 | `confirmDialog()` | Only for things that **can't** be undone | The action is a verb ("Delete forever"); with `danger`, Cancel has focus, so Enter alone doesn't destroy anything. |
 | `promptDialog()` | Asking for a name or path | `mustMatch` makes someone type a name to confirm a delete. Resolves `null` when cancelled. |
 | `chooseDialog()` | Picking one of a list (a folder, a type, a template) | A filter box over the options; resolves the chosen `value`, or `null` when cancelled. |

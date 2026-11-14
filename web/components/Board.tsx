@@ -28,7 +28,7 @@ import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import { canvasFromDoc, canvasMaps, type CanvasItem, setField, topZ } from "../../src/canvas";
 import { api, type Note, type NoteSummary } from "../lib/api";
-import { fileUrl, renderMarkdown } from "../lib/render";
+import { isRelativeLink, noteFileUrl, renderMarkdown } from "../lib/render";
 import { navigate, noteUrl } from "../lib/router";
 import { useNarrow } from "../lib/useNarrow";
 import { Icon } from "../ui/Icon";
@@ -58,6 +58,8 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 interface Ctx {
   vaultId: number;
   notes: NoteSummary[];
+  /** The board's own path, so `./` and `../` pictures on its cards resolve against its folder. */
+  boardPath?: string;
   readOnly: boolean;
   editing: string | null;
   setEditing(id: string | null): void;
@@ -122,9 +124,9 @@ function Shell({ id, item, selected, kind, children, label }: { id: string; item
 }
 
 const TextCard = memo(function TextCard({ id, data, selected }: NodeProps<Node<{ item: CanvasItem }>>) {
-  const { vaultId, notes, readOnly, editing, setEditing, ydoc } = useBoardCtx();
+  const { vaultId, notes, boardPath, readOnly, editing, setEditing, ydoc } = useBoardCtx();
   const text = typeof data.item.text === "string" ? data.item.text : "";
-  const html = useMemo(() => renderMarkdown(text, vaultId, notes), [text, notes]);
+  const html = useMemo(() => renderMarkdown(text, vaultId, notes, boardPath), [text, notes, boardPath]);
   const isEditing = editing === id && !readOnly;
   return (
     <Shell id={id} item={data.item} selected={selected} kind="text" label={`Text card: ${text.slice(0, 60)}`}>
@@ -178,11 +180,14 @@ function section(md: string, subpath: unknown): string {
 }
 
 const FileCard = memo(function FileCard({ id, data, selected }: NodeProps<Node<{ item: CanvasItem }>>) {
-  const { vaultId, notes, openPath } = useBoardCtx();
+  const { vaultId, notes, boardPath, openPath } = useBoardCtx();
   const file = typeof data.item.file === "string" ? data.item.file : "";
+  // A card's file is a path from the top of the collection (JSON Canvas); one written `./` or
+  // `../` is from the board's folder, and waits for the board's path.
+  const fileSrc = noteFileUrl(vaultId, file, isRelativeLink(file) ? boardPath : undefined);
   const note = useMemo(() => notes.find((n) => n.path.toLowerCase() === file.toLowerCase()), [notes, file]);
   const text = useNoteText(vaultId, NOTE_FILE.test(file) ? note : undefined);
-  const html = useMemo(() => (text === null ? "" : renderMarkdown(section(text, data.item.subpath), vaultId, notes)), [text, notes, data.item.subpath]);
+  const html = useMemo(() => (text === null ? "" : renderMarkdown(section(text, data.item.subpath), vaultId, notes, note?.path)), [text, notes, data.item.subpath, note?.path]);
   const name = file.split("/").pop()!.replace(/\.(md|markdown|canvas)$/i, "");
 
   if (BOARD_FILE.test(file))
@@ -197,13 +202,13 @@ const FileCard = memo(function FileCard({ id, data, selected }: NodeProps<Node<{
   if (IMAGE_FILE.test(file))
     return (
       <Shell id={id} item={data.item} selected={selected} kind="image" label={`Picture: ${name}`}>
-        <img className="board-image" src={fileUrl(vaultId, file)} alt={name} draggable={false} />
+        {fileSrc ? <img className="board-image" src={fileSrc} alt={name} draggable={false} /> : <span className="muted">{name}</span>}
       </Shell>
     );
   if (!NOTE_FILE.test(file))
     return (
       <Shell id={id} item={data.item} selected={selected} kind="file" label={`File: ${name}`}>
-        <a className="board-card-head nodrag" href={fileUrl(vaultId, file)} target="_blank" rel="noopener">
+        <a className="board-card-head nodrag" href={fileSrc ?? undefined} target="_blank" rel="noopener">
           <Icon name="file" size={14} /> {file.split("/").pop()}
         </a>
       </Shell>
@@ -298,6 +303,8 @@ interface Props {
   ready: boolean;
   /** The board's own folder, where new notes made on it go. */
   folder: string;
+  /** The board's own path (its .canvas file), so relative pictures on it resolve. */
+  path?: string;
   onOpenLink(target: string): void;
   /** Publish what the board can do, for the palette and the ⋯ menu. */
   onActions(a: BoardActions | null): void;
@@ -761,6 +768,7 @@ function BoardInner(props: Props) {
     () => ({
       vaultId: props.vaultId,
       notes: props.notes,
+      boardPath: props.path,
       readOnly,
       editing,
       setEditing,
@@ -768,7 +776,7 @@ function BoardInner(props: Props) {
       others,
       openPath: (path: string) => props.onOpenLink(path.replace(/\.md$/i, "")),
     }),
-    [props.vaultId, props.notes, readOnly, editing, ydoc, others],
+    [props.vaultId, props.notes, props.path, readOnly, editing, ydoc, others],
   );
 
   // Fit once the board has arrived.

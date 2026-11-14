@@ -15,12 +15,15 @@ import { HttpError, type User } from "./auth";
 import * as between from "./between";
 import * as journal from "./journal";
 import { flushNote, kick } from "./collab";
-import { normalisePath, parseFrontmatter, rewriteWikiLinks, sectionRange, titleFromPath } from "./markdown";
+import { AIXF_MANIFEST, isAttachmentPath, normalisePath, parseFrontmatter, rewriteWikiLinks, sectionRange, SITE_SETTINGS, titleFromPath } from "./markdown";
+import { preparePhoto } from "./images";
+import { MAX_FILE_BYTES, mimeFor, saveAttachment } from "./transfer";
 import { withProperties } from "./props";
 import * as notes from "./notes";
 import { search } from "./search";
 import { listTypes } from "./typeIndex";
 import { linkTargets, PROP_KINDS, type TypeDef, TYPES_FOLDER, withTypeShape } from "./types";
+import * as shareLink from "./shareLink";
 import * as vaults from "./vaults";
 
 export interface ToolCtx {
@@ -31,6 +34,10 @@ export interface ToolCtx {
   defaultVault?: number;
   /** The reason saved with the version kept before each write: "mcp" or "ai". */
   reason?: string;
+  /** An agent over MCP, which also gets the tools only agents can use (add_attachment). */
+  mcp?: boolean;
+  /** This server's public address (https://…), so a tool can return full links. */
+  origin?: string;
 }
 
 /** What a write would do, worked out without doing it. */
@@ -51,6 +58,8 @@ export interface Tool {
   writes: boolean;
   run(ctx: ToolCtx, args: any): Promise<unknown>;
   preview?(ctx: ToolCtx, args: any): Promise<Preview>;
+  /** Only for agents over MCP, not offered to the in-app assistant (which can't make files). */
+  mcpOnly?: boolean;
 }
 
 const vaultArg = z
@@ -188,6 +197,48 @@ async function planSplit(ctx: ToolCtx, a: any) {
   return { v, n, path, at, body, stub };
 }
 
+/** The first bytes each picture type starts with, so a file's content matches its name. */
+const MAGIC: Record<string, (b: Uint8Array) => boolean> = {
+  png: (b) => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((x, i) => b[i] === x),
+  jpg: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  gif: (b) => String.fromCharCode(...b.slice(0, 4)) === "GIF8",
+  webp: (b) => String.fromCharCode(...b.slice(0, 4)) === "RIFF" && String.fromCharCode(...b.slice(8, 12)) === "WEBP",
+  svg: (b) => /<svg[\s>]/i.test(new TextDecoder().decode(b.slice(0, 4096))),
+};
+MAGIC.jpeg = MAGIC.jpg!;
+
+/** A Markdown address for a stored file: each part encoded, brackets too. */
+const fileHref = (path: string) =>
+  path
+    .split("/")
+    .map((s) => encodeURIComponent(s).replace(/\(/g, "%28").replace(/\)/g, "%29"))
+    .join("/");
+
+/** add_attachment's arguments checked, decoded and placed, without storing anything. */
+async function planAttachment(ctx: ToolCtx, a: any) {
+  const v = await vaultFor(ctx, a.vault, true);
+  const name = String(a.name).trim();
+  if (!name || /[\\/]/.test(name)) throw new HttpError(400, 'name is a file name only, such as "01-topology.png"; put the folder in folder');
+  if (/[#^[\]|]/.test(name)) throw new HttpError(400, "A file name can't contain # ^ [ ] or |, which would break the link to it");
+  if (!isAttachmentPath(name) || name === SITE_SETTINGS || name === AIXF_MANIFEST)
+    throw new HttpError(400, `“${name}” isn't a file type DO Notes keeps. Pictures (.png, .jpg, .gif, .webp, .svg, .avif, .heic), PDFs, audio, video, .csv, .txt and .zip are.`);
+  const b64 = String(a.content_base64).replace(/^data:[^,]*;base64,/i, "").replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 === 1) throw new HttpError(400, "content_base64 isn't valid base64");
+  if (Math.floor((b64.length * 3) / 4) - (b64.match(/=+$/)?.[0].length ?? 0) > MAX_FILE_BYTES) throw new HttpError(413, "Files are limited to 25 MB");
+  const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+  if (!bytes.byteLength) throw new HttpError(400, "That file is empty");
+  const ext = name.split(".").pop()!.toLowerCase();
+  if (MAGIC[ext] && !MAGIC[ext]!(bytes)) throw new HttpError(400, `That content isn't a .${ext} picture: check the name and the base64`);
+  let folder: string;
+  try {
+    folder = a.folder?.trim() ? normalisePath(a.folder, null) : "attachments";
+    normalisePath(`${folder}/${name}`, null);
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
+  return { v, name, folder, bytes };
+}
+
 /** A type as the model sees it: compact, with what each property takes. */
 function typeSummary(t: TypeDef) {
   return {
@@ -260,6 +311,63 @@ async function planMerge(ctx: ToolCtx, a: any) {
 }
 
 export const TOOLS: Tool[] = [
+  {
+    name: "add_attachment",
+    title: "Add a picture or file",
+    description:
+      "Store a picture (or other file) in a collection, for notes to show. To write a note with pictures: add each picture first with this tool, then create_note (or edit the note) with the `markdown` it returns where the picture goes. " +
+      "Give the file's name with its extension and its content as base64. Pictures: .png, .jpg, .gif, .webp, .svg (also .avif, .heic); and .pdf, audio, video, .csv, .txt, .zip. At most 25 MB; large photos are shrunk as when someone pastes one. " +
+      "It goes in the attachments folder unless you name another; a name already taken there is numbered (\"diagram 1.png\"), so always use the returned path.",
+    input: z.object({
+      name: z.string().min(1).max(200).describe('The file name with its extension, e.g. "01-topology.png"'),
+      content_base64: z
+        .string()
+        .min(1)
+        .max(Math.ceil(MAX_FILE_BYTES / 3) * 4 + 1024, { message: "Files are limited to 25 MB" })
+        .describe("The file's bytes as base64 (a data: URL prefix is allowed)"),
+      folder: z.string().max(400).optional().describe('The folder to keep it in; "attachments" if left out'),
+      vault: vaultArg,
+    }),
+    writes: true,
+    mcpOnly: true,
+    run: async (ctx, a) => {
+      const p = await planAttachment(ctx, a);
+      const file = await preparePhoto(new File([p.bytes], p.name, { type: mimeFor(p.name) }));
+      const path = await saveAttachment(p.v.id, ctx.user.id, file, p.folder);
+      return { vault: p.v.name, path, bytes: file.size, markdown: `![[${path}]]`, markdown_link: `![](${fileHref(path)})` };
+    },
+    preview: async (ctx, a) => {
+      const p = await planAttachment(ctx, a);
+      const path = `${p.folder}/${p.name}`;
+      return { summary: `Add the file “${p.name}” to ${p.folder}`, noteId: null, path, before: null, after: `![[${path}]]` };
+    },
+  },
+  {
+    name: "share_note",
+    title: "Share a note by link",
+    description:
+      "Make a read-only page of one note at an unguessable link anyone with it can open, without publishing a site (the same as Share in the app). The page is a snapshot of the note and the pictures it shows: change the note and share again to update it, at the same link. " +
+      "stop: true takes the page down (sharing again brings the same link back). Returns the full link. Don't share anything private.",
+    input: z.object({
+      note: noteArg,
+      stop: z.boolean().optional().describe("true to stop sharing"),
+      vault: vaultArg,
+    }),
+    writes: true,
+    mcpOnly: true,
+    run: async (ctx, a) => {
+      const v = await vaultFor(ctx, a.vault, true);
+      const n = await liveNote(v.id, a.note);
+      const s = a.stop ? await shareLink.setShareLive(v.id, n.id, false) : await shareLink.shareNote(v.id, n.id, ctx.user);
+      return { vault: v.name, note: n.path, shared: s.shared && s.live, url: s.url ? `${ctx.origin ?? ""}${s.url}` : null };
+    },
+    preview: async (ctx, a) => {
+      const v = await vaultFor(ctx, a.vault, true);
+      const n = await noteFor(v.id, a.note);
+      const summary = a.stop ? `Stop sharing “${n.title}”` : `Share “${n.title}” by link: anyone with the link can read it`;
+      return { summary, noteId: n.id, path: n.path, before: null, after: null };
+    },
+  },
   {
     name: "list_vaults",
     title: "List collections",
@@ -661,7 +769,7 @@ async function planCopy(ctx: ToolCtx, a: any) {
 }
 
 /** The tools this caller may see. */
-export const toolsFor = (ctx: ToolCtx) => TOOLS.filter((t) => ctx.canWrite || !t.writes);
+export const toolsFor = (ctx: ToolCtx) => TOOLS.filter((t) => (ctx.canWrite || !t.writes) && (ctx.mcp || !t.mcpOnly));
 
 /** Run a tool by name with validated arguments. */
 export async function callTool(ctx: ToolCtx, name: string, args: unknown): Promise<unknown> {

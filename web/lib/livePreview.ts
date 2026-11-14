@@ -5,10 +5,11 @@
 // they are block widgets, which CodeMirror only accepts from a StateField.
 
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, type Range, StateEffect, StateField } from "@codemirror/state";
+import { type EditorState, type Range, StateEffect, StateField, type Transaction } from "@codemirror/state";
+import type { SyntaxNode } from "@lezer/common";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { STATUS_ALL, statusColour, TOC_RE, tocHtml, WEB_LINE } from "../../src/blocks";
-import { findWikiLinks, headings, isAttachmentPath } from "../../src/markdown";
+import { findWikiLinks, headings, isAttachmentPath, titleFromPath } from "../../src/markdown";
 import type { NoteSummary } from "./api";
 import { resolveLocal } from "./links";
 import { readProps } from "./frontmatter";
@@ -24,12 +25,13 @@ import { type EmbedCtx, fillCard, fillEmbed, fillWebCard } from "./embeds";
 import { TableEditWidget } from "./tableWidget";
 import { CODE_LANGUAGES } from "../../src/codeHighlight";
 import { chooseDialog, toast, toastError } from "../ui/overlays";
+import { openableHref, taskMarkerAt } from "./editing";
 import { openLightbox } from "../ui/lightbox";
 
 /** One table cell's markdown as HTML (the paragraph wrapper removed). */
 function inlineHtml(md: string, cfg: LivePreviewConfig): string {
   if (!md.trim()) return "";
-  return renderMarkdown(md, cfg.vaultId, cfg.notes()).trim().replace(/^<p>([\s\S]*)<\/p>$/, "$1");
+  return renderMarkdown(md, cfg.vaultId, cfg.notes(), notePath(cfg)).trim().replace(/^<p>([\s\S]*)<\/p>$/, "$1");
 }
 import { typeNamed } from "./types";
 
@@ -41,7 +43,20 @@ export interface LivePreviewConfig {
   typeNote?: () => boolean;
   /** The open note, so an embed of it (directly or through others) isn't shown again (F2). */
   noteId?: () => number | null;
+  /** The open note's path, as loaded with the note: a note just made may not be in notes() yet. */
+  notePath?: () => string | undefined;
 }
+
+/** The open note's path, so `./` and `../` file links resolve against its folder. */
+function notePath(cfg: LivePreviewConfig): string | undefined {
+  const known = cfg.notePath?.();
+  if (known) return known;
+  const id = cfg.noteId?.();
+  return id == null ? undefined : cfg.notes().find((n) => n.id === id)?.path;
+}
+
+/** A `./` or `../` file link: it means nothing until the note's own folder is known. */
+const RELATIVE = /^\.\.?\//;
 
 /** `![[Note]]` on its own line (F2), or a card for a typed note's `[[link]]` on its own line. */
 class NoteBlockWidget extends WidgetType {
@@ -166,6 +181,9 @@ class CheckboxWidget extends WidgetType {
     box.className = "cm-lp-task";
     box.checked = this.checked;
     box.setAttribute("aria-label", "Done");
+    // The tick is the text's: a click changes the note (the handler below), which redraws the box.
+    // Left to itself the box would flip on its own, and show a tick the note doesn't have.
+    box.addEventListener("click", (e) => e.preventDefault());
     return box;
   }
   ignoreEvent() {
@@ -213,6 +231,7 @@ function build(view: EditorView, cfg: LivePreviewConfig, onOpenLink: (target: st
   const doc = state.doc;
   const active = activeLines(state, view.hasFocus);
   const isActive = (pos: number) => active.has(doc.lineAt(pos).number);
+  const linkedFrom = notePath(cfg); // file links resolve against the note's folder
   const decos: Range<Decoration>[] = [];
   // Ranges the inline regex passes must leave alone: code, and anything already replaced.
   const claimed: [number, number][] = [];
@@ -293,8 +312,10 @@ function build(view: EditorView, cfg: LivePreviewConfig, onOpenLink: (target: st
           const marks = n.getChildren("LinkMark");
           if (name === "Image") {
             if (isActive(node.from)) return false;
+            // Left as text until the note's path is known; asked without it, it would 404.
+            if (!linkedFrom && RELATIVE.test(href)) return false;
             const alt = marks.length >= 2 ? doc.sliceString(marks[0]!.to, marks[1]!.from) : "";
-            const src = /^([a-z]+:|\/\/)/i.test(href) ? href : fileUrl(cfg.vaultId, safeDecode(href));
+            const src = /^([a-z]+:|\/\/)/i.test(href) ? href : fileUrl(cfg.vaultId, safeDecode(href), linkedFrom);
             decos.push(Decoration.replace({ widget: new ImageWidget(src, alt) }).range(node.from, node.to));
             claimed.push([node.from, node.to]);
             return false;
@@ -304,8 +325,11 @@ function build(view: EditorView, cfg: LivePreviewConfig, onOpenLink: (target: st
           const textTo = marks[1]!.from;
           decos.push(hide.range(node.from, textFrom));
           decos.push(hide.range(textTo, node.to));
+          // An address with a scheme goes out only if it's one a click may open (web/lib/editing.ts);
+          // `javascript:` and the like stay as words that do nothing.
           const external = /^[a-z][a-z0-9+.-]*:/i.test(href);
-          const attrs: Record<string, string> = external ? { "data-href": href } : { "data-target": safeDecode(href) };
+          const out = external ? openableHref(href) : null;
+          const attrs: Record<string, string> = external ? (out ? { "data-href": out } : {}) : { "data-target": safeDecode(href) };
           if (textTo > textFrom) decos.push(Decoration.mark({ class: "cm-lp-link", attributes: attrs }).range(textFrom, textTo));
           claimed.push([node.from, node.to]);
           return;
@@ -379,8 +403,9 @@ function build(view: EditorView, cfg: LivePreviewConfig, onOpenLink: (target: st
       if (isActive(w.from)) continue;
       const path = l.target.split("#")[0]!;
       if (l.embed && isAttachmentPath(path) && IMAGE.test(path)) {
+        if (!linkedFrom && RELATIVE.test(path)) continue; // as above: wait for the note's path
         const size = /^(\d+)(?:x\d+)?$/.exec(l.alias ?? "");
-        decos.push(Decoration.replace({ widget: new ImageWidget(fileUrl(cfg.vaultId, path), path, size?.[1]) }).range(w.from, w.to));
+        decos.push(Decoration.replace({ widget: new ImageWidget(fileUrl(cfg.vaultId, path, linkedFrom), path, size?.[1]) }).range(w.from, w.to));
         continue;
       }
       const raw = doc.sliceString(w.from, w.to);
@@ -796,29 +821,60 @@ function wrap(el: HTMLElement): ParentNode {
 
 /** "Edit YAML": put the cursor on the first property line, which reveals the frontmatter. */
 function editYaml(view: EditorView) {
-  view.focus();
+  // The cursor first, then focus: the keyboard that comes up is then the one for properties
+  // (no capitals or corrections; Editor.tsx's writing aids go by where the cursor is).
   view.dispatch({ selection: { anchor: Math.min(view.state.doc.line(Math.min(2, view.state.doc.lines)).from, view.state.doc.length) }, scrollIntoView: true });
+  view.focus();
 }
 
-function blockDecorations(state: EditorState, cfg: BlockConfig, focused: boolean): DecorationSet {
+/** The last few answers of a function of one string, kept: the block pass below runs at every
+ *  keystroke, and a note's properties, diagrams and tables are the same text nearly every time. */
+function remembered<V>(make: (src: string) => V, keep = 24): (src: string) => V {
+  const seen = new Map<string, V>();
+  return (src) => {
+    if (seen.has(src)) return seen.get(src)!;
+    const v = make(src);
+    seen.set(src, v);
+    if (seen.size > keep) seen.delete(seen.keys().next().value!);
+    return v;
+  };
+}
+const yamlOf = remembered((src) => {
+  const yaml = frontmatterYaml(src);
+  return { yaml, props: yaml === null ? null : readProps(yaml) };
+});
+const diagramHtml = remembered((src) => renderMarkdown(src, 0, []));
+
+/** A block that shows its source while the selection touches it: where it is, and whether the
+ *  selection touched it when the blocks were last drawn. */
+type Touchable = { from: number; to: number; was: boolean };
+type Blocks = { deco: DecorationSet; touchable: Touchable[] };
+const touches = (state: EditorState, focused: boolean, from: number, to: number) => focused && state.selection.ranges.some((r) => r.from <= to && r.to >= from);
+
+function blockDecorations(state: EditorState, cfg: BlockConfig, focused: boolean): Blocks {
   const decos: Range<Decoration>[] = [];
-  const touched = (from: number, to: number) => focused && state.selection.ranges.some((r) => r.from <= to && r.to >= from);
+  const touchable: Touchable[] = [];
+  const touched = (from: number, to: number) => {
+    const was = touches(state, focused, from, to);
+    touchable.push({ from, to, was });
+    return was;
+  };
   syntaxTree(state).iterate({
     enter: (node) => {
       if (node.name === "Frontmatter") {
         if (touched(node.from, node.to)) return false;
         const src = state.doc.sliceString(node.from, node.to);
-        const yaml = frontmatterYaml(src + "\n");
+        const { yaml, props } = yamlOf(src + "\n");
         if (yaml !== null && cfg.typeNote?.()) {
           decos.push(Decoration.replace({ widget: new TypeDefLine(editYaml), block: true }).range(node.from, node.to));
-        } else if (yaml !== null && (readProps(yaml) ?? []).length > 0 && readProps(yaml)!.every((p) => p.key === "id")) {
+        } else if (yaml !== null && (props ?? []).length > 0 && props!.every((p) => p.key === "id")) {
           // Only its AI-XF id (F9): nothing to show. Source mode and Edit YAML still reach it.
           decos.push(Decoration.replace({ block: true }).range(node.from, node.to));
-        } else if (yaml !== null && readProps(yaml)) {
+        } else if (yaml !== null && props) {
           decos.push(Decoration.replace({ widget: new PropertiesWidget(yaml, state.readOnly, editYaml), block: true }).range(node.from, node.to));
         } else {
           // YAML that doesn't parse to a map: show what renders, click to fix it as text.
-          const html = renderMarkdown(src + "\n", cfg.vaultId, cfg.notes());
+          const html = renderMarkdown(src + "\n", cfg.vaultId, cfg.notes(), notePath(cfg));
           if (html.includes("<table")) decos.push(Decoration.replace({ widget: new BlockWidget(src, html, "properties", cfg.onOpenLink), block: true }).range(node.from, node.to));
         }
         return false;
@@ -830,7 +886,7 @@ function blockDecorations(state: EditorState, cfg: BlockConfig, focused: boolean
         const src = state.doc.sliceString(from, to);
         // Editable cell by cell (F8); a read-only note shows the rendered table.
         const widget = state.readOnly
-          ? new BlockWidget(src, renderMarkdown(src, cfg.vaultId, cfg.notes()), "table", cfg.onOpenLink)
+          ? new BlockWidget(src, renderMarkdown(src, cfg.vaultId, cfg.notes(), notePath(cfg)), "table", cfg.onOpenLink)
           : new TableEditWidget(src, (md) => inlineHtml(md, cfg), (t) => cfg.onOpenLink(t, false));
         decos.push(Decoration.replace({ widget, block: true }).range(from, to));
         return false;
@@ -845,6 +901,21 @@ function blockDecorations(state: EditorState, cfg: BlockConfig, focused: boolean
         decos.push(Decoration.widget({ widget: new FoldWidget(first.from, open), side: -1 }).range(first.from));
         if (open || last.from === first.from || touched(first.to + 1, last.to)) return;
         decos.push(Decoration.replace({}).range(first.to, last.to));
+        return false;
+      }
+      // The note's first heading when it is just the title the header already shows: hidden, with
+      // the blank line after it, so the title isn't said twice. Always, not only away from the
+      // cursor: showing it on focus moved every line under a click. Source mode shows it, and it
+      // comes back if it stops matching the name.
+      if (node.name === "ATXHeading1") {
+        const line = state.doc.lineAt(node.from);
+        const path = notePath(cfg);
+        const before = state.doc.sliceString(0, line.from).replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
+        if (path && !before.trim() && line.text.replace(/^#\s+/, "").trim() === titleFromPath(path)) {
+          const next = line.number < state.doc.lines ? state.doc.line(line.number + 1) : null;
+          const to = next && !next.text.trim() ? next.to : line.to;
+          decos.push(Decoration.replace({ block: true }).range(line.from, to));
+        }
         return false;
       }
       // A line that is only ![[Note]] shows the note; only [[Typed note]], its card (F2).
@@ -890,7 +961,7 @@ function blockDecorations(state: EditorState, cfg: BlockConfig, focused: boolean
         const to = state.doc.lineAt(node.to).to;
         if (touched(from, to)) return false;
         const src = state.doc.sliceString(from, to);
-        if (lang === "mermaid") decos.push(Decoration.replace({ widget: new DiagramWidget(renderMarkdown(src, cfg.vaultId, []), cfg.onOpenLink), block: true }).range(from, to));
+        if (lang === "mermaid") decos.push(Decoration.replace({ widget: new DiagramWidget(diagramHtml(src), cfg.onOpenLink), block: true }).range(from, to));
         else if (lang === "dataviewjs") {
           const body = state.doc.sliceString(state.doc.lineAt(node.from).to + 1, node.to).replace(/\n?\s*(```|~~~)\s*$/, "");
           decos.push(Decoration.replace({ widget: new DataviewJsWidget(body, cfg, cfg.onOpenLink), block: true }).range(from, to));
@@ -905,7 +976,36 @@ function blockDecorations(state: EditorState, cfg: BlockConfig, focused: boolean
       if (node.name === "Paragraph" || node.name === "FencedCode" || node.name === "CodeBlock" || node.name.startsWith("ATXHeading")) return false;
     },
   });
-  return Decoration.set(decos, true);
+  return { deco: Decoration.set(decos, true), touchable };
+}
+
+// A line that is, starts or could become a block (blockDecorations above), or sits in one that
+// spans lines: a heading, a quote or callout, a table row, a fence, a rule or the properties'
+// fence, an HTML comment, a web address, [TOC], or a line that is one [[link]] or ![[embed]].
+const BLOCKISH = /^\s*(#|>|\||`{3}|~{3}|-{3}|<|https?:|\[TOC\]|!?\[\[)|\|/i;
+
+/** Is this change only typing within lines of prose, clear of every block? Then no block can
+ *  have been made, unmade or altered by it. Anything else is drawn afresh. */
+function plainTyping(tr: Transaction, v: Blocks): boolean {
+  let plain = true;
+  const blocks = v.touchable;
+  tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    if (!plain) return;
+    // One line before and after: no line made or joined.
+    if (inserted.lines > 1 || tr.startState.doc.lineAt(fromA).number !== tr.startState.doc.lineAt(toA).number) return void (plain = false);
+    const before = tr.startState.doc.lineAt(fromA);
+    const after = tr.state.doc.lineAt(fromB);
+    if (BLOCKISH.test(before.text) || BLOCKISH.test(after.text) || !after.text.trim() || !before.text.trim()) return void (plain = false);
+    // Not in a block that spans lines (the properties, a table, a fence, a callout), nor on the
+    // line next to one (a table grows by the line under it; a paragraph joins a quote above it).
+    const doc = tr.startState.doc;
+    if (blocks.some((b) => before.number >= doc.lineAt(b.from).number - 1 && before.number <= doc.lineAt(Math.min(b.to, doc.length)).number + 1)) return void (plain = false);
+    for (let n: SyntaxNode | null = syntaxTree(tr.startState).resolveInner(fromA, 1); n; n = n.parent) {
+      if (/^(FencedCode|CodeBlock|Blockquote|Table|Frontmatter|HTMLBlock|CommentBlock|SetextHeading\d)$/.test(n.name)) return void (plain = false);
+    }
+    void toB;
+  });
+  return plain;
 }
 
 type BlockConfig = LivePreviewConfig & { onOpenLink: (target: string, newNote: boolean) => void };
@@ -915,17 +1015,30 @@ function blockField(cfg: BlockConfig) {
     create: () => false,
     update: (v, tr) => tr.effects.reduce((f, e) => (e.is(setFocus) ? e.value : f), v),
   });
-  const blocks = StateField.define<DecorationSet>({
+  const blocks = StateField.define<Blocks>({
     create: (s) => blockDecorations(s, cfg, false),
-    update(deco, tr) {
+    update(v, tr) {
       const focusChanged = tr.effects.some((e) => e.is(setFocus) || e.is(refreshLivePreview) || e.is(flipFold));
       const roChanged = tr.state.readOnly !== tr.startState.readOnly;
-      if (tr.docChanged || tr.selection || focusChanged || roChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state)) {
+      // Typing inside an ordinary line of prose changes no block: the blocks there are move
+      // along with the text instead of the whole note being walked again at every key.
+      if (tr.docChanged && !focusChanged && !roChanged && plainTyping(tr, v)) {
+        const moved = v.touchable.map((b) => ({ from: tr.changes.mapPos(b.from, 1), to: tr.changes.mapPos(b.to, -1), was: b.was }));
+        const focused = tr.state.field(focus);
+        if (moved.every((b) => touches(tr.state, focused, b.from, b.to) === b.was)) return { deco: v.deco.map(tr.changes), touchable: moved };
+      }
+      if (tr.docChanged || focusChanged || roChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state)) {
         return blockDecorations(tr.state, cfg, tr.state.field(focus));
       }
-      return deco;
+      // The cursor moving redraws the blocks only when it goes into or out of one: a tap or an
+      // arrow key elsewhere in the note used to walk the whole of it again.
+      if (tr.selection) {
+        const focused = tr.state.field(focus);
+        if (v.touchable.some((b) => touches(tr.state, focused, b.from, b.to) !== b.was)) return blockDecorations(tr.state, cfg, focused);
+      }
+      return v;
     },
-    provide: (f) => EditorView.decorations.from(f),
+    provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
   });
   return [focus, flippedFolds, blocks, EditorView.focusChangeEffect.of((_s, focusing) => setFocus.of(focusing))];
 }
@@ -977,17 +1090,22 @@ export function livePreview(cfg: LivePreviewConfig, onOpenLink: (target: string,
         // Flip "[ ]" ↔ "[x]" in the source; the widget re-renders from the new text.
         e.preventDefault();
         if (view.state.readOnly) return true;
-        const pos = view.posAtDOM(el);
-        const line = view.state.doc.lineAt(pos);
-        const m = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])\]/.exec(line.text);
-        if (m) view.dispatch({ changes: { from: line.from + m[1]!.length, to: line.from + m[1]!.length + 1, insert: m[2] === " " ? "x" : " " } });
+        // The box is found in the text, not by where the line starts, so one inside a quote or a
+        // callout (`> - [ ] …`) ticks too.
+        const mark = taskMarkerAt(view.state, view.posAtDOM(el));
+        if (mark) view.dispatch({ changes: { from: mark.from + 1, to: mark.from + 2, insert: mark.checked ? " " : "x" }, userEvent: "input.task" });
         return true;
       }
       if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
       const link = el.closest<HTMLElement>(".cm-lp-link");
       if (!link) return false;
+      // On a touch screen, in the line being written, a tap on a link puts the cursor there like
+      // a tap anywhere else in the line: it used to open the link and take you out of the note
+      // mid-sentence. Links in every other line open at a tap, as before.
+      if (view.hasFocus && matchMedia("(hover: none)").matches && activeLines(view.state, true).has(view.state.doc.lineAt(view.posAtDOM(link)).number)) return false;
       e.preventDefault();
-      if (link.dataset.href) window.open(link.dataset.href, "_blank", "noopener,noreferrer");
+      const href = link.dataset.href ? openableHref(link.dataset.href) : null;
+      if (href) window.open(href, "_blank", "noopener,noreferrer");
       else if (link.dataset.target) onOpenLink(link.dataset.target, false);
       return true;
     },

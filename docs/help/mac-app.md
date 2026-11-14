@@ -37,10 +37,14 @@ Press **⌃⌥Space** in any app, or click **✎** in the menu bar and choose **
 
 ## The DO Notes Clipper, in Safari and Chrome
 
-The clipper is a toolbar button for saving from the web. Click it to save the page you're on, or the words you've selected, to the **Inbox**; right-click a picture, selected words or a link to save just that. A page becomes a **Weblink** note with its title, summary and picture; selected words are kept as a quote with a link back to the page.
+The clipper is a toolbar button for saving from the web. Click it to save the page you're on, or the words you've selected, to the **Inbox**; right-click a picture, selected words or a link to save just that. A page becomes a **Weblink** note with its title, summary and picture, and the **whole article** under *Article*: its words, headings, tables and pictures, as you see them, so pages you're signed in to are kept too. Selected words are kept as a quote with a link back to the page. Clip a page you saved before and its article is added, once.
 
 - **Safari:** it comes with the DO Notes app. Turn it on in Safari → **Settings** → **Extensions** → **DO Notes Clipper**, and allow it on all websites. It uses the app's sign-in, so there's nothing else to set.
 - **Chrome:** load the `clipper` folder from the DO Notes code (Chrome → **Extensions** → **Developer mode** → **Load unpacked**). In its **Options**, give it your DO Notes address and a capture token from Settings → **Connections** → **Share from iPhone** → **Create token**. **⌥⇧S** opens it from the keyboard.
+
+## Apple Intelligence
+
+With Apple Intelligence turned on, an assistant can use the model built into the Mac: free, no key, and your notes go to no AI company. See *Apple Intelligence* in [AI assistants](ai.md).
 
 ## Saving with Siri
 

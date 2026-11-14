@@ -79,7 +79,7 @@ export function QuickSwitcher({ notes, canCreate, onPick, onCreate, onClose, fin
             role="option"
             aria-selected={i === sel}
             className={`${"command" in row ? "switcher-command " : ""}${i === sel ? "on" : ""}`.trim()}
-            onMouseEnter={() => setSel(i)}
+            onMouseMove={() => setSel(i)}
             onClick={() => choose(i)}
           >
             {"note" in row ? (

@@ -41,6 +41,7 @@ export const PROVIDERS: Record<Provider, { label: string; defaultModel: string; 
   openai: { label: "OpenAI", defaultModel: "gpt-6.1-sol", baseUrl: DEFAULT_BASE.openai },
   relaxai: { label: "relaxAI", defaultModel: "DeepSeek-V4-Pro", baseUrl: DEFAULT_BASE.relaxai },
   compatible: { label: "OpenAI-compatible", defaultModel: "", baseUrl: "" },
+  apple: { label: "Apple Intelligence", defaultModel: "on-device", baseUrl: "" },
 };
 
 const NAME = /^[\p{L}\p{N}]{1,30}$/u;
@@ -94,6 +95,12 @@ export function checkBaseUrl(provider: Provider, raw: string | undefined): strin
   throw new HttpError(400, "The base URL must start with https://");
 }
 
+/** Apple Intelligence (the model in the iPhone and Mac apps) has no key, costs nothing, and can't
+ *  use the web: the server never calls it. */
+function appleDraft<T extends Partial<Draft>>(d: T): T {
+  return { ...d, baseUrl: "", model: PROVIDERS.apple.defaultModel, apiKey: "", price: null, dailyCap: null, web: false };
+}
+
 function checkName(name: string) {
   const n = name.trim();
   if (!NAME.test(n)) throw new HttpError(400, "Name it with letters and digits only, like Claude or Scribe (you'll type @name)");
@@ -121,10 +128,11 @@ export async function listAssistants(userId: number): Promise<Assistant[]> {
 
 export async function createAssistant(user: User, d: Draft): Promise<Assistant> {
   const name = checkName(d.name);
+  if (d.provider === "apple") d = appleDraft(d);
   const baseUrl = checkBaseUrl(d.provider, d.baseUrl);
   const model = (d.model ?? "").trim() || PROVIDERS[d.provider].defaultModel;
   if (!model) throw new HttpError(400, "Which model? e.g. anthropic/claude-opus-5-5");
-  if (!d.apiKey.trim()) throw new HttpError(400, "Paste the API key");
+  if (!d.apiKey.trim() && d.provider !== "apple") throw new HttpError(400, "Paste the API key");
   // £1 a day unless told otherwise, where the price is known (the app always says).
   const cap = d.dailyCap !== undefined ? d.dailyCap : d.price || listPrice(d.provider, model) ? 1 : null;
   checkMoney({ ...d, dailyCap: cap }, model);
@@ -146,8 +154,10 @@ export async function updateAssistant(user: User, id: number, d: Partial<Draft>)
     if (n) throw new HttpError(409, `You already have an assistant called ${name}`);
   }
   const provider = d.provider ?? cur.provider;
+  if (provider === "apple") d = { ...appleDraft(d), name: d.name };
+  else if (cur.provider === "apple" && !d.apiKey?.trim()) throw new HttpError(400, "Paste the API key");
   const baseUrl = d.baseUrl !== undefined || d.provider ? checkBaseUrl(provider, d.baseUrl ?? cur.base_url) : cur.base_url;
-  const model = d.model?.trim() || cur.model;
+  const model = d.model?.trim() || (d.provider && d.provider !== cur.provider ? PROVIDERS[provider].defaultModel : cur.model);
   const key = d.apiKey?.trim();
   const own = cur.price_in !== null && cur.price_out !== null ? { in: Number(cur.price_in), out: Number(cur.price_out) } : null;
   const price = d.price !== undefined ? d.price : own;
@@ -155,7 +165,7 @@ export async function updateAssistant(user: User, id: number, d: Partial<Draft>)
   checkMoney({ provider, model, price, dailyCap: cap }, model);
   await sql`
     update user_assistants set name = ${name}, provider = ${provider}, base_url = ${baseUrl}, model = ${model},
-      key_enc = ${key ? seal(key) : sql`key_enc`}, key_hint = ${key ? hint(key) : sql`key_hint`},
+      key_enc = ${key ? seal(key) : provider === "apple" ? seal("") : sql`key_enc`}, key_hint = ${key ? hint(key) : provider === "apple" ? "" : sql`key_hint`},
       price_in = ${price?.in ?? null}, price_out = ${price?.out ?? null}, daily_cap = ${cap},
       web = ${d.web ?? sql`web`}
     where id = ${id} and user_id = ${user.id}`;
@@ -222,8 +232,9 @@ export async function testAssistant(user: User, input: { id?: number; draft?: Dr
       model: d.model?.trim() || PROVIDERS[d.provider].defaultModel,
       apiKey: d.apiKey.trim(),
     };
-    if (!a.apiKey) throw new HttpError(400, "Paste the API key");
+    if (!a.apiKey && d.provider !== "apple") throw new HttpError(400, "Paste the API key");
   } else throw new HttpError(400, "Nothing to test");
+  if (a.provider === "apple") throw new HttpError(400, "Apple Intelligence is tested in the DO Notes app, where it runs");
   let out;
   try {
     if (saved) await checkBudget(saved);

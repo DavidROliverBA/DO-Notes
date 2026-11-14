@@ -5,11 +5,11 @@
 
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { chunkNote, extractLinks, extractTags, findWikiLinks, headings, normalisePath, plainInline, normaliseTarget, parseFrontmatter, rewriteWikiLinks, titleFromPath } from "../src/markdown";
+import { chunkNote, extractLinks, extractTags, findWikiLinks, headings, normalisePath, plainInline, normaliseTarget, parseFrontmatter, resolveFile, rewriteWikiLinks, titleFromPath } from "../src/markdown";
 import { applyTextDiff, loadDoc, rebaseStoredDoc } from "../src/ydoc";
 import { deleteProp, minimalChange, readProps, renameProp, setProp } from "../web/lib/frontmatter";
 import { allFolders, moveDestinations, moveTarget } from "../web/lib/move";
-import { toggleTask } from "../web/lib/render";
+import { fileUrl, toggleTask } from "../web/lib/render";
 import { hashEmbed } from "../src/embed";
 import { parseQuery } from "../src/search";
 
@@ -75,6 +75,33 @@ describe("paths", () => {
     expect(() => normalisePath("")).toThrow();
   });
   test("title", () => expect(titleFromPath("A/B/Note.md")).toBe("Note"));
+});
+
+describe("file links (resolveFile: the app and published sites)", () => {
+  const files = ["Projects/Alpha/diagrams/01.png", "Projects/Beta/diagrams/01.png", "Projects/attachments/x.png", "top.png", "attachments/My Pic.png"];
+  test("./ is the note's own folder, which wins over another with the same name", () => {
+    expect(resolveFile(files, "Projects/Beta/Plan.md", "./diagrams/01.png")).toBe("Projects/Beta/diagrams/01.png");
+    expect(resolveFile(files, "Projects/Alpha/Plan.md", "./diagrams/01.png")).toBe("Projects/Alpha/diagrams/01.png");
+  });
+  test("../ goes up a folder, and ./ or ../ in the middle are normalised", () => {
+    expect(resolveFile(files, "Projects/Alpha/Plan.md", "../attachments/x.png")).toBe("Projects/attachments/x.png");
+    expect(resolveFile(files, "Projects/Plan.md", "Alpha/./../attachments/x.png")).toBe("Projects/attachments/x.png");
+  });
+  test("never above the top: extra ../ stop there", () => {
+    expect(resolveFile(files, "Projects/Alpha/Plan.md", "../../../../top.png")).toBe("top.png");
+    expect(resolveFile(files, "Plan.md", "../top.png")).toBe("top.png");
+    expect(resolveFile(files, "Projects/Alpha/Plan.md", "../../../etc/passwd")).toBeUndefined();
+  });
+  test("then the exact path, then the shortest path ending with it; case and %20 don't matter", () => {
+    expect(resolveFile(files, "", "Projects/Beta/diagrams/01.png")).toBe("Projects/Beta/diagrams/01.png");
+    expect(resolveFile(files, "Other/Note.md", "x.png")).toBe("Projects/attachments/x.png");
+    expect(resolveFile(files, "Other/Note.md", "my%20pic.PNG")).toBe("attachments/My Pic.png");
+    expect(resolveFile(files, "Other/Note.md", "nope.png")).toBeUndefined();
+  });
+  test("the app asks for a file with the note it's linked from", () => {
+    expect(fileUrl(3, "./diagrams/01.png", "Projects/Alpha/Plan.md")).toBe("/api/vaults/3/files?path=.%2Fdiagrams%2F01.png&from=Projects%2FAlpha%2FPlan.md");
+    expect(fileUrl(3, "x.png")).toBe("/api/vaults/3/files?path=x.png");
+  });
 });
 
 describe("chunking", () => {
@@ -416,4 +443,13 @@ describe("colours (F10)", () => {
     expect(hiloColour("{Red}urgent")).toEqual({ name: "red", text: "urgent" });
     expect(hiloColour("{nope}x")).toBeNull();
   });
+});
+
+test("a table cell left after typing keeps a collaborator's change too (settleCell)", async () => {
+  const { settleCell } = await import("../web/lib/tableModel");
+  expect(settleCell("a", "a", "a")).toBeNull(); // nothing typed
+  expect(settleCell("a", "a", "b")).toEqual({ text: "b", clash: false }); // only you
+  expect(settleCell("a", "c", "a")).toBeNull(); // only them: theirs stays
+  expect(settleCell("a", "b", "b")).toBeNull(); // both wrote the same
+  expect(settleCell("a", "c", "b")).toEqual({ text: "c / b", clash: true }); // both: theirs, then yours
 });

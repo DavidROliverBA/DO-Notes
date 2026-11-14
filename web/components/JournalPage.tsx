@@ -45,6 +45,14 @@ export function JournalPage(p: Props) {
     );
   }, [p.vault.id, p.seq, imported]);
 
+  // ?write=1 (the journal reminder's link): open a new entry, once, and drop it from the address.
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if (q.get("write") !== "1") return;
+    history.replaceState(history.state, "", location.pathname);
+    if (canWrite) newJournalEntry();
+  }, []);
+
   const loadMore = () => {
     const last = days?.at(-1)?.day;
     if (!last) return;
@@ -54,7 +62,8 @@ export function JournalPage(p: Props) {
     navigate(noteUrl(p.vault.id, noteId));
     p.onNavigate();
   };
-  const html = useMemo(() => (md: string) => renderMarkdown(md, p.vault.id, p.notes), [p.vault.id, p.notes]);
+  // Each entry is in its day's note: `./` and `../` pictures resolve against that note's folder.
+  const html = useMemo(() => (md: string, noteId: number) => renderMarkdown(md, p.vault.id, p.notes, p.notes.find((n) => n.id === noteId)?.path), [p.vault.id, p.notes]);
 
   const Day = ({ d, label }: { d: JournalDay; label?: string }) => (
     <section className="journal-day">
@@ -66,7 +75,7 @@ export function JournalPage(p: Props) {
       {d.entries.map((e, i) => (
         <div key={i} className="journal-item">
           <span className="journal-time">{e.time}</span>
-          <div className="markdown" dangerouslySetInnerHTML={{ __html: html(e.text) }} />
+          <div className="markdown" dangerouslySetInnerHTML={{ __html: html(e.text, d.noteId) }} />
         </div>
       ))}
     </section>
@@ -81,8 +90,8 @@ export function JournalPage(p: Props) {
         </h1>
         <div className="note-actions">
           {canWrite && (
-            <button className="quiet" onClick={() => void importDayOne(p.vault)} aria-label="Import from Day One">
-              <Icon name="upload" size={16} /> <span className="only-wide">Import from Day One</span>
+            <button className="quiet" onClick={() => void importDayOne(p.vault)} aria-label="Import from Day One or Journey">
+              <Icon name="upload" size={16} /> <span className="only-wide">Import a journal</span>
             </button>
           )}
           {canWrite && (

@@ -124,7 +124,7 @@ export async function fillEmbed(box: HTMLElement, target: string, ctx: EmbedCtx)
     }
     md = md.slice(r.from, r.to);
   }
-  body.innerHTML = renderMarkdown(md, ctx.vaultId, ctx.notes); // sanitised by renderMarkdown
+  body.innerHTML = renderMarkdown(md, ctx.vaultId, ctx.notes, hit.path); // sanitised by renderMarkdown
   body.addEventListener("click", (e) => {
     const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a.internal-link");
     if (a?.dataset.target) {

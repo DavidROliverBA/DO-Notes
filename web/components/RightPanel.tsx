@@ -4,8 +4,10 @@
 // links (unresolved ones create the note); unlinked mentions with a one-click Link; and, with
 // semantic search on, related notes. Refetched, debounced, when the note's updated_at moves.
 
+import { buildExplorer, type ExplorerEdge } from "../../src/explorer";
+import { useGraphData } from "./Graph";
 import { addComment, changeComment, type Comment, useComments } from "../lib/comments";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { kebabId } from "../../src/aixfId";
 import { type Kind, phraseNamed, reversible } from "../../src/relationships";
 import { api, type NoteSummary } from "../lib/api";
@@ -130,7 +132,7 @@ export function RightPanel(p: Props) {
       live = false;
       clearTimeout(t);
     };
-  }, [p.vaultId, p.noteId, p.notes]);
+  }, [p.vaultId, p.noteId, p.notes.length]);
   const link = async (sourceId: number, title: string) => {
     setUnlinked((m) => m.filter((x) => x.id !== sourceId));
     try {
@@ -313,6 +315,7 @@ export function RightPanel(p: Props) {
           )}
         </section>
       )}
+      <InSection vaultId={p.vaultId} noteId={p.noteId} notes={p.notes} go={go} />
       {(links?.boards?.length ?? 0) > 0 && (
         <section>
           <h3>
@@ -418,6 +421,44 @@ interface Outside {
 /** From your connections (F33 step 4): what the services the person put in the side panel have on
  *  this note, looked up by its title when the note opens or is renamed (not as they type). Links
  *  open outside DO Notes. Nothing shows when no connection is in the panel. */
+// A collection's kinds of relationship, fetched once per collection for the In list.
+const kindsCache = new Map<number, Promise<Kind[]>>();
+
+/** In (F42 step 7, where boards had "On boards"): the places a note is in, as the explorer and
+ *  the map place it, with a way to see it on the map. */
+function InSection({ vaultId, noteId, notes, go }: { vaultId: number; noteId: number; notes: NoteSummary[]; go: (id: number) => void }) {
+  const graph = useGraphData(vaultId, notes);
+  const [kinds, setKinds] = useState<Kind[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    if (!kindsCache.has(vaultId)) kindsCache.set(vaultId, api<{ kinds: Kind[] }>(`/vaults/${vaultId}/relationships`).then((r) => r.kinds));
+    kindsCache.get(vaultId)!.then((k) => live && setKinds(k), () => kindsCache.delete(vaultId));
+    return () => void (live = false);
+  }, [vaultId]);
+  const places = useMemo(() => (graph && kinds ? (buildExplorer(notes, graph.edges as ExplorerEdge[], kinds).parents.get(noteId) ?? []) : []), [graph, kinds, notes, noteId]);
+  if (!places.length) return null;
+  const title = (id: number) => notes.find((n) => n.id === id)?.title ?? "";
+  return (
+    <section>
+      <h3>
+        In <span className="count">{places.length}</span>
+      </h3>
+      <ul className="link-list">
+        {places.map((id) => (
+          <li key={id}>
+            <button onClick={() => go(id)}>
+              <Icon name="rows" size={14} /> {title(id)}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button className="quiet small" onClick={() => navigate(`/v/${vaultId}/map?box=${places[0]}`)}>
+        Show on the map
+      </button>
+    </section>
+  );
+}
+
 function FromConnections({ vaultId, noteId, title }: { vaultId: number; noteId: number; title: string }) {
   const [found, setFound] = useState<Outside[] | null>(null);
   useEffect(() => {

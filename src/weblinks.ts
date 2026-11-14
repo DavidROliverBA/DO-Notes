@@ -8,19 +8,26 @@
 // to the address that was checked, not to a fresh lookup (src/egress.ts), so DNS rebinding can't
 // slip a private address in between.
 
+import { type Article, articleSection, extractArticle, hasArticle, placePictures } from "./article";
 import { HttpError } from "./auth";
 import { sql } from "./db";
 import { bareHost, EgressError, pinnedFetch, type Resolve, vetAddresses } from "./egress";
 import { preparePhoto } from "./images";
-import { normalisePath } from "./markdown";
+import { normalisePath, readingMinutes } from "./markdown";
 import * as notes from "./notes";
 import { settings } from "./settings";
+import { summariseLater } from "./summaries";
 import { saveAttachment } from "./transfer";
 import { listTypes } from "./typeIndex";
 import { STARTERS, starterNote, TYPES_FOLDER } from "./types";
 
 const TIMEOUT_MS = 8_000;
-const MAX_HTML = 1_500_000;
+const MAX_HTML = 3_000_000;
+/** A page the clipper sends (the page as the person sees it, scripts and styles taken out). */
+export const MAX_SENT_HTML = 5_000_000;
+/** Pictures in an article: fetched four at a time, within this long overall. */
+const PICTURE_BUDGET_MS = 20_000;
+const PICTURE_TOTAL = 40 * 1024 * 1024;
 const MAX_IMAGE = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 
@@ -70,7 +77,7 @@ export async function safeFetch(raw: string, accept: string, deps: FetchDeps = {
       {
         redirect: "manual",
         signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: { accept, "user-agent": "Mozilla/5.0 (compatible; DO Notes; +https://github.com/DavidROliverBA/commonplace-md)", "accept-language": "en-GB,en;q=0.8" },
+        headers: { accept, "user-agent": "Mozilla/5.0 (compatible; DO Notes; +https://github.com/DavidROliverBA/DO-Notes)", "accept-language": "en-GB,en;q=0.8" },
       },
       deps.fetch,
     );
@@ -159,8 +166,9 @@ export function parseMeta(html: string, pageUrl: string): PageMeta {
   };
 }
 
-/** What a page says about itself. Never throws for an unreachable page: it still gets a note. */
-export async function pageMeta(raw: string): Promise<PageMeta> {
+/** What a page says about itself, and its HTML when it has some. Throws only for an address it
+ *  may not fetch: an unreachable page still gets a note. */
+export async function fetchPage(raw: string): Promise<{ meta: PageMeta; html: string }> {
   const fallback = (url: string): PageMeta => {
     const u = new URL(url);
     return { title: (u.hostname.replace(/^www\./, "") + u.pathname.replace(/\/$/, "")).slice(0, 120), description: "", site: u.hostname.replace(/^www\./, ""), image: null, url };
@@ -168,10 +176,14 @@ export async function pageMeta(raw: string): Promise<PageMeta> {
   const { res, url } = await safeFetch(raw, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5");
   if (!res.ok || !(res.headers.get("content-type") ?? "").includes("html")) {
     void res.body?.cancel();
-    return fallback(url.toString());
+    return { meta: fallback(url.toString()), html: "" };
   }
   const html = new TextDecoder().decode(await readCapped(res, MAX_HTML));
-  return parseMeta(html, url.toString());
+  return { meta: parseMeta(html, url.toString()), html };
+}
+
+export async function pageMeta(raw: string): Promise<PageMeta> {
+  return (await fetchPage(raw)).meta;
 }
 
 async function fetchImage(raw: string, title: string): Promise<File | null> {
@@ -192,12 +204,38 @@ async function fetchImage(raw: string, title: string): Promise<File | null> {
   }
 }
 
+/** Fetch and store an article's pictures (four at a time, within PICTURE_BUDGET_MS and
+ *  PICTURE_TOTAL), as `<folder>/<title> <n>.<ext>`. Returns address → stored path; what
+ *  couldn't be fetched in time is left out, and stays a link. */
+export async function storePictures(vaultId: number, userId: number, urls: string[], folder: string, title: string): Promise<Map<string, string>> {
+  const stored = new Map<string, string>();
+  const deadline = Date.now() + PICTURE_BUDGET_MS;
+  let total = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < urls.length && Date.now() < deadline && total < PICTURE_TOTAL) {
+      const i = next++;
+      const url = urls[i]!;
+      const file = await Promise.race([fetchImage(url, `${title} ${i + 1}`), new Promise<null>((r) => setTimeout(() => r(null), Math.max(0, deadline - Date.now())))]);
+      if (!file || total + file.size > PICTURE_TOTAL) continue;
+      total += file.size;
+      try {
+        stored.set(url, await saveAttachment(vaultId, userId, await preparePhoto(file), folder));
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 507) break; // the disk is full: stop trying
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return stored;
+}
+
 // ── saving ────────────────────────────────────────────────────────────────────────────────
 
 const yamlString = (s: string) => JSON.stringify(s);
 
 /** The Weblink type, made from its starter the first time a link is saved. */
-async function ensureWeblinkType(vaultId: number, userId: number): Promise<void> {
+export async function ensureWeblinkType(vaultId: number, userId: number): Promise<void> {
   if ((await listTypes(vaultId)).types.some((t) => t.name.toLowerCase() === "weblink")) return;
   const s = STARTERS.find((x) => x.name === "Weblink")!;
   try {
@@ -207,28 +245,80 @@ async function ensureWeblinkType(vaultId: number, userId: number): Promise<void>
   }
 }
 
-/** Save a link as a Weblink note, or return the one that already has this address. */
-export async function saveWeblink(vaultId: number, userId: number, raw: string, sharedTitle = ""): Promise<{ id: number; path: string; title: string; existed: boolean }> {
+const fileTitle = (s: string) => s.replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: settings.timeZone }).format(new Date());
+
+/** The article's section, its pictures stored in `attachments/weblinks/<title>/`. */
+async function articleFor(vaultId: number, userId: number, a: Article, url: string, title: string): Promise<string> {
+  const stored = a.pictures.length ? await storePictures(vaultId, userId, a.pictures, `attachments/weblinks/${title}`, title) : new Map<string, string>();
+  return articleSection(a, placePictures(a.markdown, stored), url, today());
+}
+
+export interface SavedWeblink {
+  id: number;
+  path: string;
+  title: string;
+  existed: boolean;
+  /** Whether the note has the page's article (just saved, or from before). */
+  article: boolean;
+}
+
+/**
+ * Save a link as a Weblink note, with the page's article when it has one (src/article.ts). `html`
+ * is the page as the person's browser has it (the clipper sends it, so a page they're signed in
+ * to is kept as they see it); without it the server fetches the page, public pages only.
+ *
+ * A link saved before returns its note; when that note has no article yet and this time there is
+ * one, the article is added under it.
+ */
+export async function saveWeblink(vaultId: number, userId: number, raw: string, sharedTitle = "", opts: { html?: string } = {}): Promise<SavedWeblink> {
   const url = (await checkUrl(raw.trim())).url.toString();
-  const [dup] = await sql`select id, path, title from notes where vault_id = ${vaultId} and lower(type_name) = 'weblink' and frontmatter->>'url' = ${url} limit 1`;
-  if (dup) return { id: Number(dup.id), path: dup.path, title: dup.title, existed: true };
+  const sent = opts.html?.slice(0, MAX_SENT_HTML) ?? "";
+  const findSaved = async (u: string) => {
+    const [d] = await sql`select id, path, title, content from notes where vault_id = ${vaultId} and lower(type_name) = 'weblink' and frontmatter->>'url' = ${u} limit 1`;
+    return d ? { id: Number(d.id), path: d.path as string, title: d.title as string, content: d.content as string } : null;
+  };
+  const addTo = async (d: NonNullable<Awaited<ReturnType<typeof findSaved>>>, html: string): Promise<SavedWeblink> => {
+    if (hasArticle(d.content)) return { id: d.id, path: d.path, title: d.title, existed: true, article: true };
+    const a = html ? extractArticle(html, url) : null;
+    if (!a) return { id: d.id, path: d.path, title: d.title, existed: true, article: false };
+    const section = await articleFor(vaultId, userId, a, url, fileTitle(d.title) || "Weblink");
+    await notes.overwriteContent(d.id, (cur) => (hasArticle(cur) ? cur : `${cur.replace(/\s+$/, "")}\n\n${section}`), userId);
+    void summariseLater(vaultId, userId, d.id);
+    return { id: d.id, path: d.path, title: d.title, existed: true, article: true };
+  };
+
+  const dup = await findSaved(url);
+  if (dup) {
+    if (sent || hasArticle(dup.content)) return addTo(dup, sent);
+    let html = "";
+    try {
+      html = (await fetchPage(url)).html;
+    } catch {}
+    return addTo(dup, html);
+  }
   await ensureWeblinkType(vaultId, userId);
 
   let meta: PageMeta;
-  try {
-    meta = await pageMeta(url);
-  } catch (e) {
-    if (e instanceof HttpError && e.status === 400) throw e; // not a public address: refuse, don't save
-    const u = new URL(url);
-    meta = { title: sharedTitle.trim() || u.hostname.replace(/^www\./, ""), description: "", site: u.hostname.replace(/^www\./, ""), image: null, url };
+  let html = sent;
+  if (sent) meta = parseMeta(sent, url);
+  else {
+    try {
+      ({ meta, html } = await fetchPage(url));
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 400) throw e; // not a public address: refuse, don't save
+      const u = new URL(url);
+      meta = { title: sharedTitle.trim() || u.hostname.replace(/^www\./, ""), description: "", site: u.hostname.replace(/^www\./, ""), image: null, url };
+    }
   }
   // Keep where the link really leads (a shortened or old link redirects), and don't save it twice.
   const final = meta.url || url;
   if (final !== url) {
-    const [again] = await sql`select id, path, title from notes where vault_id = ${vaultId} and lower(type_name) = 'weblink' and frontmatter->>'url' = ${final} limit 1`;
-    if (again) return { id: Number(again.id), path: again.path, title: again.title, existed: true };
+    const again = await findSaved(final);
+    if (again) return addTo(again, html);
   }
-  const title = (meta.title || sharedTitle).replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || "Weblink";
+  const article = html ? extractArticle(html, final) : null;
+  const title = fileTitle(meta.title || article?.title || sharedTitle) || "Weblink";
   const path = await notes.freeNotePath(vaultId, normalisePath(`Weblinks/${title}`));
   let picture = "";
   if (meta.image) {
@@ -239,26 +329,31 @@ export async function saveWeblink(vaultId: number, userId: number, raw: string, 
       } catch {}
     }
   }
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: settings.timeZone }).format(new Date());
+  const description = meta.description || article?.excerpt || "";
   const content = [
     "---",
     "type: Weblink",
     `url: ${yamlString(final)}`,
     `site: ${yamlString(meta.site)}`,
-    ...(meta.description ? [`description: ${yamlString(meta.description)}`] : []),
-    `saved: ${today}`,
+    ...(description ? [`description: ${yamlString(description)}`] : []),
+    ...(article?.byline ? [`author: ${yamlString(article.byline)}`] : []),
+    ...(article?.published ? [`published: ${article.published}`] : []),
+    `saved: ${today()}`,
+    ...(article ? [`words: ${article.words}`, `reading time: ${yamlString(`${readingMinutes(article.words)} min`)}`] : []),
     "---",
     `# ${title}`,
     "",
     ...(picture ? [`![[${picture}]]`, ""] : []),
-    ...(meta.description ? [`> ${meta.description}`, ""] : []),
+    ...(description ? [`> ${description}`, ""] : []),
     `[Open ${meta.site}](${final.replace(/[()\s]/g, (c) => (c === "(" ? "%28" : c === ")" ? "%29" : "%20"))})`,
     "",
     "## Notes",
     "",
+    ...(article ? [await articleFor(vaultId, userId, article, final, title)] : []),
   ].join("\n");
   const n = await notes.createNote(vaultId, userId, path, await notes.withNewId(vaultId, path, content));
-  return { id: n.id, path: n.path, title: n.title, existed: false };
+  if (article) void summariseLater(vaultId, userId, n.id);
+  return { id: n.id, path: n.path, title: n.title, existed: false, article: !!article };
 }
 
 // ── link cards (F28) ──────────────────────────────────────────────────────────────────────

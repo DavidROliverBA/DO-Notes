@@ -5,7 +5,7 @@ title: On the iPhone
 
 ## The DO Notes app
 
-The **DO Notes** app shows the same DO Notes as the web, full screen, and adds **DO Notes** to every app's share sheet. Install it from the TestFlight invitation, open it and sign in as you do on the web: that's all. Links to your DO Notes open in the app, and links to other sites open in a Safari sheet over it. Exports and downloads offer the share sheet, so you can save them to Files or send them on. The app leaves out the bar Safari puts above the keyboard (the arrows and the tick), so your note has that row; to put the keyboard away, swipe down over the text.
+The **DO Notes** app shows the same DO Notes as the web, full screen, and adds **DO Notes** to every app's share sheet. Install it from the TestFlight invitation, open it and sign in as you do on the web: that's all. Links to your DO Notes open in the app, and links to other sites open in a Safari sheet over it. Exports and downloads offer the share sheet, so you can save them to Files or send them on. The app leaves out the bar Safari puts above the keyboard (the arrows and the tick), so your note has that row; to put the keyboard away, tap **Hide keyboard** at the right end of the bar above it.
 
 ## Or add it to the home screen
 
@@ -15,7 +15,7 @@ If you stay in Safari instead, its address bar sits above the keyboard in the Co
 
 ## The phone layout
 
-The note fills the screen. The file panel slides in from the left (the button at the top left) and the side panel from the right. Above the keyboard, a bar has formatting buttons, the `/` menu and the picture button, which picks from Photos or takes a photo.
+The note fills the screen. The file panel slides in from the left (the button at the top left) and the side panel from the right. Above the keyboard, a bar has Undo, Redo, heading, formatting and list buttons, **Indent** and **Outdent** for nesting a list (the keyboard has no Tab), then link and tag (each opens its picker), colour and the picture button, which picks from Photos or takes a photo. Its right edge fades while there are more buttons to scroll to. At the bottom right, **Find** opens any note and **+** above it starts a note, today's note or a journal entry; at the bottom left, **Back** goes back a page. On Tasks, swipe along a task to tick it; on a page that is a list, pull down from the top to fetch it again. The app follows the iPhone's text size (Settings → Display & Brightness → Text Size). Swiping back from the left edge closes an open panel first; a sheet closes when you pull its heading down. In the properties, in code and on a line of `---`, quotes and dashes stay as you typed them, whatever the keyboard's Smart Punctuation would make of them. A note's properties start folded to one line (**3 properties · Show**); **Show** opens them until you close the note.
 
 ![A note on the iPhone](images/phone-note.webp)
 
@@ -34,11 +34,25 @@ Press and hold a note or folder in the file panel to drag it. The view switch at
 
 Every note you've opened is kept on the phone. With no signal, the app still opens, you can read and edit those notes, and your changes merge with everyone else's when you're back online. Signing out removes them from the phone.
 
+## Spelling, grammar and Grammarly
+
+The iPhone's own spell check, autocorrect and suggestions work in a note's text (not in code, properties or links, where a "fix" would break something). To turn them off, use ⌘K → **Turn off spelling and grammar help**, or Settings → Account → Writing.
+
+- **Apple's Writing Tools** (on an iPhone with Apple Intelligence): select some text and choose **Writing Tools** → **Proofread** or **Rewrite**. In the app, the changes are made in place in the note.
+- **Grammarly** works in the app through the **Grammarly Keyboard**: install Grammarly from the App Store, then Settings → General → Keyboard → Keyboards → **Add New Keyboard** → Grammarly, and turn on **Allow Full Access** (it needs that to check your writing). In a note, switch to it with the 🌐 key. Grammarly's Safari extension works only in Safari, not in the app or the home-screen version.
+- **If a Grammarly fix lands in the wrong place**, usually next to **bold** text or a link, choose **Source mode** in the note's **⋯** menu: it shows every character, as the keyboard sees them.
+
+## Apple Intelligence
+
+With Apple Intelligence turned on, an assistant can use the model built into the iPhone: free, no key, and your notes go to no AI company. See *Apple Intelligence* in [AI assistants](ai.md).
+
 ## Share from other apps
 
 **With the app:** tap **Share** in any app (Safari, Photos, Notes…) and choose **DO Notes**. It shows what it's about to save; tap **Save**. A link, some text or up to 10 photos go to the Inbox in your [home collection](collections.md) as to-dos to file later. The app sets this up when you sign in, with a token called **iPhone app** and a short code of its own (such as *iPhone app · 7Q4K*) in Settings → **Connections** → **Share from iPhone**. Revoke it there and sharing stops until you next open the app, which makes a new one; sign out in the app and it stops at once. Each iPhone keeps one token: when it makes a new one, it revokes its old ones.
 
-**Without the app:** Settings → **Connections** → **Share from iPhone** sets up an Apple Shortcut, so **Save to DO Notes** appears in every app's share sheet. Links, text and photos you share land as to-dos in an inbox note, in your [home collection](collections.md) unless you pick another. A shared web link can also become a **Weblink** note, with the page's title, summary and picture.
+**The DO Notes Clipper in Safari:** the app brings the clipper to Safari on the iPhone too. Turn it on in Settings → Apps → Safari → **Extensions** → **DO Notes Clipper**, and allow it on all websites. Then, on any page, tap the **page menu** (the icon at the left of the address bar) → **DO Notes Clipper** → **Save page**: the page goes to your Inbox as a Weblink note with its **whole article**, as you see it, so articles you're signed in to are kept too. Selected words can be saved as a quote. It uses the app's sign-in, so there's nothing to set.
+
+**Without the app:** Settings → **Connections** → **Share from iPhone** sets up an Apple Shortcut, so **Save to DO Notes** appears in every app's share sheet. Links, text and photos you share land as to-dos in an inbox note, in your [home collection](collections.md) unless you pick another. A shared web link can also become a **Weblink** note, with the page's title, summary and picture, and the whole article when it's a public page (the clipper on the Mac also keeps pages you're signed in to).
 
 ![Setting up Share from iPhone](images/phone-share-setup.webp)
 

@@ -1,0 +1,55 @@
+# Tests on every pull request and on main: typecheck, the unit and e2e suites (`bun test`), and the
+# two browser suites (`test:ui`, `test:standalone`) in headless Chrome. The database is the same
+# pgvector image as docker-compose.yml, on the same port, so the suites' default URLs work as is.
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: commonplace
+          POSTGRES_PASSWORD: commonplace
+          POSTGRES_DB: commonplace
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U commonplace"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TZ: Europe/London
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+      - run: bun install --frozen-lockfile
+      # Chrome for Testing, as on the Mac (Playwright's download): branded Chrome no longer loads
+      # an unpacked extension from the command line, which the web clipper test needs.
+      - name: Chrome for Testing
+        run: echo "CHROME_PATH=$(bunx @puppeteer/browsers install chrome@stable --path "$HOME/.cache/cft" | tail -1 | cut -d' ' -f2-)" >> "$GITHUB_ENV"
+      - name: Test database
+        run: PGPASSWORD=commonplace psql -h localhost -p 5434 -U commonplace -c "create database commonplace_test"
+      - run: bun run typecheck
+      # Slower than a laptop: one test past bun's 5 s default gets its server killed under the rest.
+      - run: bun test --timeout 20000
+      - run: bun run test:ui
+      - run: bun run test:standalone

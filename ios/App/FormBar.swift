@@ -2,7 +2,7 @@
 // the right) takes a row of the screen and duplicates the web client's own formatting bar.
 // Safari always shows it; in the app it's switched off by giving the web view's content view a
 // subclass whose inputAccessoryView is nil, as Capacitor's and Cordova's keyboard plugins do. Only
-// public Objective-C runtime calls. The keyboard still closes by swiping down over the text.
+// public Objective-C runtime calls. The web client's bar has its own Hide keyboard button.
 
 import ObjectiveC
 import UIKit

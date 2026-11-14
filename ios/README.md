@@ -51,6 +51,16 @@ keychain group (`keychain-access-groups`) needs a provisioning profile, so keep
 `-allowProvisioningUpdates`; the first run of the UI test asks to let Xcode control the Mac.
 Help for people: [The Mac app](../docs/help/mac-app.md).
 
+### To give away, without TestFlight
+
+`./mac-release.sh` signs the app with the team's **Developer ID Application** certificate
+(Xcode → Settings → Apple Accounts → Manage Certificates makes one), sends it to Apple's notary
+service through the Xcode sign-in (no password to store), waits, and leaves a notarised
+`DO Notes.zip` in `~/Library/Caches/DONotes-mac/`. Anyone can unzip it, drag the app to
+Applications and open it without a Gatekeeper warning. It doesn't update itself: send a new zip
+for each release. It builds outside `~/Documents` because iCloud's file attributes there break
+the signature.
+
 ## On a phone
 
 1. Connect the iPhone (cable, or the same Wi-Fi once paired) and turn on **Developer Mode**
@@ -71,8 +81,11 @@ Help for people: [The Mac app](../docs/help/mac-app.md).
 2. In App Store Connect, **Apps → +** → New App: iOS, a name no other app has (the home
    screen shows *DO Notes* whatever it is), bundle id `com.davidroliver.commonplace`,
    any SKU.
-3. `./testflight.sh` archives and uploads (`ExportOptions.plist`); App Store Connect numbers the
-   build itself.
+3. `./testflight.sh` archives and uploads the iPhone app (`ExportOptions.plist`);
+   `./testflight.sh mac` does the Mac app. The Mac app has the same bundle id, so it goes in the
+   same record: in App Store Connect, the app → **Add Platform** → macOS, once. App Store Connect
+   numbers each build itself, and both apps say they use only standard encryption
+   (`ITSAppUsesNonExemptEncryption`), so no export question at each upload.
 4. In App Store Connect → TestFlight, add yourself and the people you share with as internal testers:
    they get an invitation for the TestFlight app, and updates arrive on their own. Internal
    testing needs no App Review.

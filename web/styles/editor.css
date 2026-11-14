@@ -19,12 +19,14 @@
 .editor .cm-scroller {
   font-family: var(--sans);
   line-height: 1.65;
-  padding: 24px 0 40vh;
+  padding: 0 0 40vh;
 }
+/* The space above the first line is the text's own, not the scroller's, so a tap there (easy to
+   miss on a phone) puts the caret on the first line. */
 .editor .cm-content {
   max-width: 760px;
   margin: 0 auto;
-  padding: 0 28px;
+  padding: 24px 28px 0;
   caret-color: var(--accent);
 }
 .editor .cm-line {
@@ -253,6 +255,7 @@
   margin: 2px 0 10px;
   cursor: default;
   font-size: var(--text-ui);
+  container-type: inline-size; /* rows stack when the box is narrow (below) */
 }
 .props-head {
   display: flex;
@@ -276,6 +279,29 @@
 }
 .props-yaml:hover {
   color: var(--accent);
+}
+/* Phone only: the panel folds to its heading ("3 properties · Show"); see the touch query below. */
+.props-toggle {
+  display: none;
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: var(--text-small);
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 2px 4px;
+}
+@media (hover: none) and (pointer: coarse) {
+  .props-toggle {
+    display: inline-flex;
+  }
+  .cm-lp-props.folded > :not(.props-head) {
+    display: none;
+  }
+  .cm-lp-props.folded .props-head {
+    margin-bottom: 0;
+  }
 }
 .prop-row,
 .prop-add {
@@ -313,6 +339,13 @@
   flex: 0 0 34%;
   width: 34%;
   color: var(--muted) !important;
+  /* A long name ends in "…" (the whole of it is the tooltip, and shows when editing). */
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.prop-new-key {
+  text-overflow: ellipsis;
 }
 /* Inputs have an intrinsic minimum width; basis 0 lets them shrink on a phone. */
 .prop-row > .prop-input:not(.prop-check),
@@ -382,6 +415,40 @@
   }
 }
 
+/* A narrow note column (a small window with both panels open, the smallest iPhones): each name
+   goes on its own line with its × beside it, and the value takes the full width below, so names,
+   dates and lists show whole instead of being cut off. */
+@container (max-width: 320px) {
+  .cm-lp-props .prop-row,
+  .cm-lp-props .prop-add {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding: 2px 0 4px;
+  }
+  .cm-lp-props .prop-row .prop-key {
+    flex: 1 1 0;
+    width: 0;
+  }
+  .cm-lp-props .prop-row > .prop-del {
+    order: 1;
+  }
+  .cm-lp-props .prop-row > :not(.prop-key, .prop-del, .prop-check) {
+    order: 2;
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .cm-lp-props .prop-row > .prop-check {
+    order: 2;
+  }
+  .cm-lp-props .prop-add .prop-new-key {
+    flex: 1 1 100%;
+  }
+  .cm-lp-props .prop-add .prop-new-type {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+}
+
 /* collaborators' cursors (y-codemirror.next) */
 .cm-ySelectionInfo {
   font-family: var(--sans);
@@ -410,6 +477,11 @@
 .cm-table-edit th:focus {
   box-shadow: inset 0 0 0 2px var(--accent);
   background: var(--accent-soft);
+}
+/* Someone else changed the cell being typed in (leaving it keeps both). */
+.cm-table-edit td.cell-clash:focus,
+.cm-table-edit th.cell-clash:focus {
+  box-shadow: inset 0 0 0 2px var(--warn);
 }
 /* It floats over the space above the table, so showing it never moves the cells. */
 .table-bar {
@@ -525,7 +597,8 @@
    never moves the text. */
 @media (hover: hover) and (pointer: fine) {
   .editor .cm-content {
-    padding: 0 52px;
+    padding-left: 52px;
+    padding-right: 52px;
   }
   .pane.preview.markdown {
     padding-left: 52px;
@@ -671,4 +744,21 @@
 .cm-floe-end {
   border-top: 1px solid var(--line);
   margin: 4px 0;
+}
+
+/* How to Tab out of the note: shown when the note is reached by keyboard, and after Escape. */
+.cm-tab-hint {
+  position: absolute;
+  left: 16px;
+  bottom: 10px;
+  z-index: var(--z-menu);
+  padding: 2px 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg3);
+  color: var(--text);
+  font-size: var(--text-small);
+  pointer-events: none;
+}
+.cm-tab-hint[hidden] {
+  display: none;
 }

@@ -154,6 +154,20 @@ body.site {
 .site-main h1 {
   margin-top: 0;
 }
+.site-subtitle {
+  margin-top: -8px;
+  color: var(--muted);
+  font-size: var(--text-title);
+}
+.site-cover {
+  margin: 0 0 24px;
+}
+.site-cover img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
 .site-facts {
   margin-top: -8px;
   color: var(--muted);

@@ -38,6 +38,8 @@ key flows, decisions); read it before structural changes, and keep it current wh
   of the app uses its neutral `Msg` shape. Tests use the fake provider in `test/fakeAi.ts`.
   Model prices (£ per million, with the date checked) are in `src/prices.ts`: update the table
   and its date together. Each call is recorded in `ai_usage`, which the daily £ limit reads.
+  Apple Intelligence (provider `apple`) is never called from the server: `deviceTurn` hands the
+  app a read-only prompt and the device's model answers (`ios/AI/AppleModel.swift`).
 - **The assistant's web** (`src/web.ts`): in-app only (never in `tools.ts`, so never over MCP),
   and only when the assistant is allowed it and the conversation turns it on. Pages go through
   `safeFetch`; searches use the person's own sealed Brave key. A web request runs without asking
@@ -92,10 +94,10 @@ code, bundle ids, the `commonplace://` scheme, user-agent markers (`CommonplaceA
 database, routes, storage keys, paths such as `~/Commonplace` and the Render service keep
 **commonplace**: never rename those.
 
-The repository is copied to the public `commonplace-md` at each release, so nothing in it names a
-real person but David, an employer, the live server's address or the Apple team id: those live
-in `.env`, `ios/Config/Local.xcconfig` and Render, which aren't in git. Made-up names only in
-tests, mockups and screenshots.
+The repository is copied to the public `DO-Notes` repository (github.com/DavidROliverBA/DO-Notes)
+at each release, so nothing in it names a real person but David, an employer, the live server's
+address or the Apple team id: those live in `.env`, `ios/Config/Local.xcconfig` and Render, which
+aren't in git. Made-up names only in tests, mockups and screenshots.
 
 People see **library** (the whole server, named in Settings → Admin; `server_info.library`) and
 **collections** (separate sets of notes with their own members). The code, database, API routes
@@ -142,4 +144,4 @@ approaches under **Decided against**. New ideas go under **Ideas** in one line.
 ## Verification
 
 `bun run typecheck` and `bun test` must pass, and `bun run test:ui` for any UI change (the e2e
-suite needs `docker compose up -d db` and a `commonplace_test` database, created by `db/init/` on a fresh container — see README).
+suite needs the dev database (`docker compose up -d db`, or the Apple container line in README) and a `commonplace_test` database, created by `db/init/` on a fresh container — see README).

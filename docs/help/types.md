@@ -15,7 +15,7 @@ tags: [project, museum]
 ---
 ```
 
-In Live Preview they show as a panel you edit in place: text, numbers, dates, tick boxes and lists. **Add property** adds one; **Edit YAML** shows the raw block. Properties can be read by [queries](queries.md) and shown on type pages (below).
+In Live Preview they show as a panel you edit in place: text, numbers, dates, tick boxes and lists. **Add property** adds one; **Edit YAML** shows the raw block. On the iPhone the panel starts folded to one line; tap **Show**. Properties can be read by [queries](queries.md) and shown on type pages (below).
 
 You can also write a property inline, on a line of its own: `rain:: 12`.
 
@@ -56,7 +56,7 @@ A relation is an ordinary link in a property: `attendees: ["[[Sam Rivera]]"]`. B
 
 A note can have an `id`: a short name made from its title, such as `kitchen-extension`, that stays the same when the note is renamed or moved. `[[kitchen-extension]]` always finds it, and other collections and tools such as Longview use it to point at the note ([AI-XF bundles](import-export.md)).
 
-A new note gets one when it's named. It's written into the note's properties but kept out of sight: the properties panel and reading view don't show it, and **Copy the note's id** in the note's ⋯ menu (or `⌘K`) copies it. Daily notes, type notes and boards don't get one, and a note that already says its own keeps it. Notes from before get theirs the first time the collection is exported as an AI-XF bundle. To stop new notes getting one, turn off **Give new notes an id** in Settings → This collection, under Export.
+A new note gets one when it's named. It's written into the note's properties but kept out of sight: the properties panel and reading view don't show it, and **Copy the note's id** in the note's ⋯ menu, under **Share & export** (or `⌘K`) copies it. Daily notes, type notes and boards don't get one, and a note that already says its own keeps it. Notes from before get theirs the first time the collection is exported as an AI-XF bundle. To stop new notes getting one, turn off **Give new notes an id** in Settings → This collection, under Export.
 
 ### Relationships between any notes
 

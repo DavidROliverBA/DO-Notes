@@ -13,7 +13,7 @@ import { api } from "./api";
 import type { EditorHandle } from "../components/Editor";
 import { pickFile } from "./journal";
 import { prepareImage } from "./resizeImage";
-import { fileUrl } from "./render";
+import { noteFileUrl } from "./render";
 import { chooseDialog, promptDialog, toastError } from "../ui/overlays";
 
 export interface Emoji {
@@ -51,12 +51,14 @@ export function emojiIcon(v: unknown): string | null {
   return typeof v === "string" && /^\p{Extended_Pictographic}/u.test(v.trim()) && [...v.trim()].length <= 8 ? v.trim() : null;
 }
 
-/** Where a `cover` value's picture is: an attachment of the collection, or an https address. */
-export function coverSrc(vaultId: number, v: unknown): string | null {
+/** Where a `cover` value's picture is: an attachment of the collection, or an https address.
+ *  `notePath` is the note's own path, so `./` and `../` covers resolve; until it's known, a
+ *  relative cover waits (null) rather than asking for a file that isn't there. */
+export function coverSrc(vaultId: number, v: unknown, notePath?: string): string | null {
   if (typeof v !== "string" || !v.trim()) return null;
   const s = v.trim().replace(/^!?\[\[|\]\]$/g, "").split("|")[0]!.trim();
   if (/^https:\/\/[^\s"]+$/i.test(s)) return s;
-  return !/^[a-z][a-z0-9+.-]*:/i.test(s) && isAttachmentPath(s) ? fileUrl(vaultId, s) : null;
+  return !/^[a-z][a-z0-9+.-]*:/i.test(s) && isAttachmentPath(s) ? noteFileUrl(vaultId, s, notePath) : null;
 }
 
 /** Icon…: pick an emoji by name, or remove the one there. */

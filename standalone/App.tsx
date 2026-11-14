@@ -11,7 +11,7 @@ import * as Y from "yjs";
 import { findWikiLinks, headings, isAttachmentPath, normalisePath } from "../src/markdown";
 import type { NoteSummary, Vault } from "../web/lib/api";
 import { toggleBookmark, isBookmarked, loadBookmarks, useBookmarks } from "../web/lib/bookmarks";
-import { type AppActions, currentCtx, type NoteActions, noteMenu, offerOnly, provide } from "../web/lib/commands";
+import { type AppActions, currentCtx, type NoteActions, noteMenuItems, offerOnly, provide } from "../web/lib/commands";
 import { refreshDataview } from "../web/lib/dataview";
 import { useFullWidth, setFullWidth } from "../web/lib/editorWidth";
 import { hydrate } from "../web/lib/embeds";
@@ -34,7 +34,7 @@ import { QuickSwitcher } from "../web/components/QuickSwitcher";
 import { TasksPage } from "../web/components/TasksPage";
 import { ThemeButton } from "../web/components/ThemeButton";
 import { Icon } from "../web/ui/Icon";
-import { Menu } from "../web/ui/Menu";
+import { MENU_SEPARATOR, Menu } from "../web/ui/Menu";
 import { confirmDialog, Overlays, promptDialog, toast, toastError } from "../web/ui/overlays";
 import { PanelToggle } from "../web/ui/PanelToggle";
 import { searchNotes } from "./search";
@@ -43,7 +43,7 @@ import * as vault from "./vault";
 // What works without a server, in the palette, the ⋯ menu and the / menu. The rest (history,
 // sharing, the assistant, types, the journal, GitHub, Settings) stays in the full app.
 offerOnly([
-  ...["h1", "h2", "h3", "bullets", "numbers", "todo", "quote", "callout", "table", "code", "divider", "link", "tag", "status", "date", "toc", "time", "picture", "template", "property"].map((i) => `insert.${i}`),
+  ...["h1", "h2", "h3", "bullets", "numbers", "todo", "quote", "callout", "table", "code", "divider", "link", "tag", "status", "date", "today", "toc", "time", "picture", "template", "property"].map((i) => `insert.${i}`),
   ...["bold", "italic", "strikethrough", "highlight", "code", "link", "colour"].map((i) => `format.${i}`),
   ...["source", "live", "split", "read", "bookmark", "unbookmark", "copylink", "rename", "icon", "cover", "foldheadings", "unfold", "wide", "narrow", "move"].map((i) => `note.${i}`),
   "create.note",
@@ -200,7 +200,6 @@ export function App() {
     newFromTemplate: () => void newFromTemplate(),
     newTyped: noop,
     newType: noop,
-    newBoard: noop,
     saveLink: noop,
     isAdmin: false,
     trash: noop,
@@ -816,9 +815,9 @@ function NoteScreen(p: {
   const showPreview = mode === "split" || mode === "read";
   // The preview follows the text a moment behind, so a long note doesn't slow typing.
   const shown = useDeferredValue(text);
-  const html = useMemo(() => (showPreview ? renderMarkdown(shown, vid, p.notes) : ""), [showPreview, shown, p.notes]);
+  const html = useMemo(() => (showPreview ? renderMarkdown(shown, vid, p.notes, p.note.path) : ""), [showPreview, shown, p.notes, p.note.path]);
   const icon = emojiIcon(p.note.icon);
-  const cover = coverSrc(vid, p.note.cover);
+  const cover = coverSrc(vid, p.note.cover, p.note.path);
   const day = dailyDate(p.note.path);
   const tags = useMemo(() => [...new Set(p.notes.flatMap((n) => n.tags))].sort(), [p.notes]);
 
@@ -1047,7 +1046,8 @@ function NoteScreen(p: {
               <Menu
                 label="More"
                 items={() => [
-                  ...noteMenu().map((c) => ({ label: c.title, icon: c.icon, danger: c.danger, onSelect: () => c.run(currentCtx()) })),
+                  ...noteMenuItems(),
+                  MENU_SEPARATOR,
                   { label: "Delete", icon: "trash", danger: true, onSelect: () => void remove() },
                 ]}
               />
@@ -1079,6 +1079,7 @@ function NoteScreen(p: {
                 tags={() => tags}
                 onOpenLink={(target) => p.onOpenLink(target)}
                 noteId={p.note.id}
+                notePath={p.note.path}
                 typewriter={focusMode}
                 placeKey={`standalone:${vault.vaultName()}:${p.note.path}`}
               />
@@ -1164,9 +1165,11 @@ function useAttachmentUrls() {
         const v = el.getAttribute(attr);
         const m = v ? SERVED.exec(v) : null;
         if (!m) continue;
-        const path = decodeURIComponent(v!.slice(m[0].length));
+        // The query is path=<link>&from=<the note's path> (web/lib/render.ts fileUrl).
+        const q = new URLSearchParams(v!.slice(v!.indexOf("?") + 1));
+        const path = q.get("path") ?? "";
         el.setAttribute(attr, "");
-        void vault.attachmentUrl(path, Number(m[1])).then((url) => {
+        void vault.attachmentUrl(path, Number(m[1]), q.get("from") ?? "").then((url) => {
           if (url) el.setAttribute(attr, url);
           else if (el instanceof HTMLImageElement) el.alt = `${path} isn't in this folder`;
         });

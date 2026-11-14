@@ -240,13 +240,15 @@ export const GraphCanvas = forwardRef<GraphHandle, Props>(function GraphCanvas(p
         ctx.lineTo(b.b.x, b.b.y);
         ctx.stroke();
       }
-      // Property names on their links: close up, or along the links of the note in focus.
+      // Property names on their links: close up, or along the links of the note in focus. In the
+      // side panel's small graph only for the note in focus: there they sat on the notes' names.
       ctx.font = `${fs * 0.85}px system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       for (const [a, b, label] of L.edges) {
         if (!label || away(a) || away(b) || !(k >= 0.9 || L.nodes.length <= 40 || (focus && (a === focus || b === focus)))) continue;
         if (focus && a !== focus && b !== focus) continue;
+        if (L.p.compact && !focus) continue;
         const mx = (a.b.x + b.b.x) / 2;
         const my = (a.b.y + b.b.y) / 2;
         const tw = ctx.measureText(label).width + 8 / k;

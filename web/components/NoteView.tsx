@@ -5,7 +5,9 @@
 // What the note can do is published to web/lib/commands.ts with provide("note", …).
 
 import { shareByLink } from "../lib/shareLink";
+import { MediumDialog } from "./MediumDialog";
 import { sendOn, sendToLongview } from "../lib/longview";
+import { summariseArticle } from "../lib/summaries";
 import { checkLandscape, floeConnected, floeWeb, openInFloe, refreshFloeDiagrams, updateLandscape } from "../lib/floe";
 import { coverSrc, emojiIcon } from "../lib/look";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -15,9 +17,10 @@ import { isCanvasPath } from "../../src/canvas";
 import { parseFrontmatter } from "../../src/markdown";
 import { Board } from "./Board";
 import { WebsocketProvider } from "y-websocket";
+import { claimSession, sessionFor } from "../lib/liveSession";
 import { offlineName, rememberOpened } from "../lib/offline";
 import * as Y from "yjs";
-import { headings, normalisePath, readingMinutes } from "../../src/markdown";
+import { headings, normalisePath, readingMinutes, titleFromPath } from "../../src/markdown";
 import { api, type Note, type NoteSummary, type User } from "../lib/api";
 import { userColor } from "../lib/links";
 import { renderMarkdown, toggleTask } from "../lib/render";
@@ -40,9 +43,10 @@ import { noteTyping, resetChrome, setChromeHidden } from "../lib/phoneChrome";
 import { useNarrow } from "../lib/useNarrow";
 import { navigate, noteUrl } from "../lib/router";
 import { moveToPicker, otherVaults, sendToVault } from "../lib/moving";
+import { placeUnderPicker } from "../lib/placing";
 import { pickTemplate } from "../lib/templateActions";
 import { addDays, dailyDate, fillTemplate, formatDate } from "../lib/templates";
-import { COMMANDS, currentCtx, type NoteActions, noteMenu, provide } from "../lib/commands";
+import { COMMANDS, currentCtx, type NoteActions, noteMenuItems, provide } from "../lib/commands";
 import { Menu } from "../ui/Menu";
 import { createTypedNote, setProperties, typeNamed, typesState, typeUrl, useTypes } from "../lib/types";
 import { chooseDialog, promptDialog, toast, toastError } from "../ui/overlays";
@@ -63,6 +67,8 @@ interface Props {
   /** In the cloud library, reached through this Mac (F23): its ids are the cloud's. */
   cloud?: boolean;
   notes: NoteSummary[];
+  /** May this person change notes in this collection? Known before the note's own details are. */
+  canWrite: boolean;
   tags: string[];
   /** Every folder, for Move to…. */
   folders: string[];
@@ -121,6 +127,7 @@ export function NoteView(props: Props) {
     titleButton.current?.focus();
   }, [renaming]);
   const [history, setHistory] = useState(false);
+  const [medium, setMedium] = useState(false);
   // F39: whether you follow this note (told when someone else changes it).
   const [following, setFollowingState] = useState(false);
   useEffect(() => {
@@ -143,7 +150,8 @@ export function NoteView(props: Props) {
     return el;
   });
 
-  const readOnly = note?.role === "viewer";
+  // The note's details say for certain; until they arrive, the collection's role does.
+  const readOnly = note ? note.role === "viewer" : !props.canWrite;
   useEffect(() => {
     if (floeOverview && floeOn && !readOnly && floeLandscape) void checkLandscape(vaultId, floeLandscape);
   }, [floeOverview, floeOn, readOnly, floeLandscape, vaultId]);
@@ -160,6 +168,16 @@ export function NoteView(props: Props) {
   // arriving there (the keyboard, VoiceOver) shows it at once.
   const viewRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
+  // A note column too narrow for every header button (a small window with both panels open):
+  // the phone's one view toggle and no width button, so the title keeps its room. Both are in ⌘K.
+  const [tight, setTight] = useState(false);
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const fit = new ResizeObserver(() => setTight(header.offsetWidth < 560));
+    fit.observe(header);
+    return () => fit.disconnect();
+  }, [error]);
   useEffect(() => {
     const view = viewRef.current;
     const header = headerRef.current;
@@ -169,6 +187,12 @@ export function NoteView(props: Props) {
     const last = new WeakMap<EventTarget, number>();
     let hidden = false;
     let settleUntil = 0;
+    // Only the person's own scrolling tucks the header away (a swipe, the wheel, the keys, typing),
+    // never the app's: a note reopening at its last place, or its lines settling, keeps the
+    // header (and its Files button) in view.
+    let personAt = -Infinity;
+    const person = () => void (personAt = performance.now());
+    const GESTURES = ["touchstart", "touchmove", "wheel", "keydown", "pointerdown", "beforeinput"] as const;
     const onScroll = (e: Event) => {
       const el = e.target;
       // the note's own scroller, not a wide table or an embed inside it
@@ -181,7 +205,11 @@ export function NoteView(props: Props) {
       if (performance.now() < settleUntil) return;
       // Nor while a menu or dialog is open: the header moving scrolls the note, which closes menus.
       if (document.querySelector(".menu, .modal-backdrop, .sheet-backdrop")) return;
-      const next = top < 40 ? false : top - prev > 6 && !header.contains(document.activeElement) ? true : prev - top > 6 ? false : hidden;
+      // Only where the text runs under the header (styles/phone.css): with a cover, a type's
+      // settings or a board below it, tucking it away would leave a gap.
+      if (!header.nextElementSibling?.matches(".note-body:not(.board-body-wrap)")) return;
+      const byPerson = performance.now() - personAt < 1500;
+      const next = top < 40 ? false : top - prev > 6 && byPerson && !header.contains(document.activeElement) ? true : prev - top > 6 ? false : hidden;
       if (next === hidden) return;
       hidden = next;
       settleUntil = performance.now() + 400;
@@ -189,11 +217,13 @@ export function NoteView(props: Props) {
     };
     const show = () => ((hidden = false), setChromeHidden(false));
     view.addEventListener("scroll", onScroll, true);
+    for (const g of GESTURES) view.addEventListener(g, person, { capture: true, passive: true });
     view.addEventListener("beforeinput", noteTyping, true);
     header.addEventListener("focusin", show);
     return () => {
       fit.disconnect();
       view.removeEventListener("scroll", onScroll, true);
+      for (const g of GESTURES) view.removeEventListener(g, person, true);
       view.removeEventListener("beforeinput", noteTyping, true);
       header.removeEventListener("focusin", show);
       resetChrome();
@@ -204,13 +234,13 @@ export function NoteView(props: Props) {
   // the text, so typing just works. Not on the phone, where focus raises the keyboard, and never
   // taken from somewhere the person chose.
   useEffect(() => {
-    if (!synced || narrow || readOnly || effectiveMode === "read") return;
+    if (!synced || !note || narrow || readOnly || effectiveMode === "read") return;
     const t = requestAnimationFrame(() => {
       const at = document.activeElement;
       if (!at || at === document.body) editor.current?.focusBody();
     });
     return () => cancelAnimationFrame(t);
-  }, [synced, noteId, text !== ""]);
+  }, [synced, !!note, noteId, text !== ""]);
 
   // Note metadata (path, role) over REST; the text itself arrives over the live socket.
   useEffect(() => {
@@ -225,12 +255,15 @@ export function NoteView(props: Props) {
   const summary = props.notes.find((n) => n.id === noteId);
   // Its look (F28): an emoji icon by the title, a cover picture, a wider page.
   const icon = emojiIcon(summary?.icon);
-  const cover = coverSrc(vaultId, summary?.cover);
+  // The note's own path, so `./` and `../` pictures resolve: as loaded, or from the list.
+  const notePath = note?.path ?? summary?.path;
+  const cover = coverSrc(vaultId, summary?.cover, notePath);
   useEffect(() => {
     if (summary && note && summary.path !== note.path) setNote({ ...note, path: summary.path, title: summary.title });
   }, [summary?.path]);
 
-  const { ydoc, ytext, provider, local } = useMemo(() => {
+  const sessionKey = `${offlineName(props.instance, user.id, noteId, props.cloud ? vaultId : undefined)}#${vaultId}`;
+  const { ydoc, ytext, provider, local } = useMemo(() => sessionFor(sessionKey, () => {
     const ydoc = new Y.Doc();
     // Offline (F4): the note's CRDT state is kept on this device too, so it opens and takes edits
     // with no signal, and merges them when the socket reconnects. Same document, so no duplicates.
@@ -242,8 +275,13 @@ export function NoteView(props: Props) {
     const provider = new WebsocketProvider(`${proto}//${location.host}/ws`, String(noteId), ydoc, { connect: true, maxBackoffTime: 5000, params: { v: String(vaultId) } });
     const { color, light } = userColor(user.id);
     provider.awareness.setLocalStateField("user", { name: user.name, color, colorLight: light, id: user.id });
-    return { ydoc, ytext: ydoc.getText("content"), provider, local };
-  }, [noteId, user.id]);
+    const close = () => {
+      provider.destroy();
+      void local.destroy();
+      ydoc.destroy();
+    };
+    return { ydoc, ytext: ydoc.getText("content"), provider, local, close };
+  }), [sessionKey]);
 
   // Comments (L3): open threads marked where their words are now; Comment… starts one on the
   // selected words (or the line), anchored to them by Yjs positions.
@@ -299,7 +337,6 @@ export function NoteView(props: Props) {
     });
     return () => {
       live = false;
-      void local.destroy();
     };
   }, [local]);
 
@@ -332,7 +369,17 @@ export function NoteView(props: Props) {
         }
       }
     };
-    const observe = () => setText(ytext.toString());
+    // The text as React knows it feeds the outline, the menus and the reading view, none of
+    // which need every letter: while the person types in the note it follows when they pause,
+    // so a keystroke in a long note isn't also a render of this whole view. Anything else (a
+    // tick in the reading view, someone else's edit, the text first arriving) shows at once.
+    let later: ReturnType<typeof setTimeout> | undefined;
+    const observe = () => {
+      clearTimeout(later);
+      const typing = !!document.activeElement?.closest(".cm-content");
+      if (typing) later = setTimeout(() => setText(ytext.toString()), 200);
+      else setText(ytext.toString());
+    };
     const onAwareness = () => {
       const list: Peer[] = [];
       provider.awareness.getStates().forEach((s, clientId) => {
@@ -345,16 +392,25 @@ export function NoteView(props: Props) {
     provider.on("connection-close", onClose as any);
     provider.awareness.on("change", onAwareness);
     ytext.observe(observe);
+    // This session is the one on screen now: leaving the note closes it (and any made for a
+    // render React threw away).
+    const release = claimSession(sessionKey);
     return () => {
+      clearTimeout(later);
       ytext.unobserve(observe);
       provider.awareness.off("change", onAwareness);
-      provider.destroy();
-      ydoc.destroy();
+      provider.off("sync", onSync);
+      provider.off("status", onStatus);
+      provider.off("connection-close", onClose as any);
+      release();
     };
   }, [provider]);
 
   // Outline for the side panel.
   const outline = useMemo(() => headings(text), [text]);
+  // Told to the app only when the headings change, not at every keystroke: the app shell
+  // re-renders on each call.
+  const outlineKey = JSON.stringify(outline);
   useEffect(() => {
     props.onOutline(outline, (line) => {
       if (effectiveMode === "read") {
@@ -362,19 +418,27 @@ export function NoteView(props: Props) {
         previewRef.current?.querySelectorAll("h1,h2,h3,h4,h5,h6")[idx]?.scrollIntoView({ behavior: "smooth", block: "start" });
       } else editor.current?.jumpToLine(line);
     });
-  }, [outline, effectiveMode]);
+  }, [outlineKey, effectiveMode]);
 
   const html = useMemo(() => {
     if (effectiveMode === "edit" || effectiveMode === "source") return "";
     try {
-      return renderMarkdown(text, vaultId, props.notes);
+      return renderMarkdown(text, vaultId, props.notes, notePath);
     } catch (err) {
       // Never let one odd note take the app down: show its source instead.
       console.error("render failed:", err);
       const esc = text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
       return `<p class="muted">This note couldn't be rendered; showing its source.</p><pre>${esc}</pre>`;
     }
-  }, [text, effectiveMode, props.notes]);
+  }, [text, effectiveMode, props.notes, notePath]);
+
+  // Reading view: a first heading that only repeats the title in the header is hidden (kept in
+  // the page, so the outline's jumps still count headings in order).
+  useEffect(() => {
+    const first = previewRef.current?.firstElementChild;
+    const title = notePath ? titleFromPath(notePath) : null;
+    if (first?.tagName === "H1" && title && first.textContent?.trim() === title) first.classList.add("title-repeat");
+  }, [html, notePath]);
 
   // Dataview results follow the vault: asked again when its notes change.
   useEffect(() => refreshDataview(), [props.notes]);
@@ -566,6 +630,9 @@ export function NoteView(props: Props) {
     setMode: setModeSaved,
     history: () => setHistory(true),
     shareLink: () => note && void shareByLink(vaultId, noteId, note.title, !readOnly),
+    // Shared by editors only, as Share by link makes a page; boards aren't articles.
+    publishToMedium: note && !readOnly && !board ? () => setMedium(true) : undefined,
+    summarise: note && !readOnly && note.type?.toLowerCase() === "weblink" && /(^|\n)## Article[ \t]*\n/.test(text) ? () => void summariseArticle(vaultId, noteId, /(^|\n)## Summary[ \t]*\n/.test(text)) : undefined,
     sendToLongview: note && note.type?.toLowerCase() === "weblink" && longviewOn ? () => void sendToLongview(vaultId, noteId, note.title) : undefined,
     floe: floeLandscape ? { update: () => void updateLandscape(vaultId, floeLandscape), open: floeOn && floeWeb() ? () => openInFloe(floeLandscape) : null } : undefined,
     floeDiagrams: floeOn && text.includes("%% floe:") && !floeLandscape ? () => void refreshFloeDiagrams(vaultId, noteId) : undefined,
@@ -578,6 +645,8 @@ export function NoteView(props: Props) {
     copyLink: () => void navigator.clipboard?.writeText(`[[${note?.title}]]`).then(() => toast("Wikilink copied"), toastError),
     aixfId: aixfId,
     rename: () => setRenaming(true),
+    placeUnder: () => summary && void placeUnderPicker(vaultId, props.notes, summary),
+    openAsMap: () => navigate(`/v/${vaultId}/map?box=${noteId}`),
     moveTo: () => note && void moveToPicker(vaultId, { kind: "note", id: noteId, path: note.path }, props.folders, props.onMoved),
     sendTo: (move) => note && void sendToVault(vaultId, { kind: "note", id: noteId, path: note.path }, move, props.onMoved),
     canSend: otherVaults(vaultId).length > 0,
@@ -681,10 +750,26 @@ export function NoteView(props: Props) {
             ))}
             {peers.length > 4 && <span className="avatar more">+{peers.length - 4}</span>}
           </div>
-          <span className={`conn conn-${status}`} title={status === "connected" ? "Live — changes save automatically" : status === "connecting" ? "Connecting…" : "Offline — edits will sync when you reconnect"} />
+          {(() => {
+            // The dot's colour alone says nothing to a screen reader: its words are its name too.
+            const says = status === "connected" ? "Live — changes save automatically" : status === "connecting" ? "Connecting…" : "Offline — edits will sync when you reconnect";
+            // Not live: a word too, since a colour alone isn't enough (connecting shows its word only
+            // if it lasts, so opening a note doesn't flash it).
+            const word = status === "disconnected" ? "Offline" : status === "connecting" ? "Connecting" : null;
+            return (
+              <span className="conn-wrap" title={says}>
+                <span className={`conn conn-${status}`} role="img" aria-label={says} />
+                {word && (
+                  <span className={`conn-word conn-word-${status}`} aria-hidden="true">
+                    {word}
+                  </span>
+                )}
+              </span>
+            );
+          })()}
           {readOnly && <span className="badge">Read only</span>}
           {!readOnly && !board && (
-            narrow ? (
+            narrow || tight ? (
               // On a phone, one toggle keeps room for the title; Source mode is in the ⋯ menu.
               <button
                 className="icon-btn"
@@ -695,23 +780,23 @@ export function NoteView(props: Props) {
                 <Icon name={effectiveMode === "read" ? "edit" : "book"} />
               </button>
             ) : (
-              <div className="segmented" role="radiogroup" aria-label="View">
-                <button role="radio" aria-checked={effectiveMode === "edit"} aria-label="Live preview" className={effectiveMode === "edit" ? "on" : ""} onClick={() => setModeSaved("edit")} title="Live preview">
-                  <Icon name="edit" />
+              <div className="segmented view-modes" role="radiogroup" aria-label="View">
+                <button role="radio" aria-checked={effectiveMode === "edit"} className={effectiveMode === "edit" ? "on" : ""} onClick={() => setModeSaved("edit")} title="Live preview">
+                  Edit
                 </button>
-                <button role="radio" aria-checked={effectiveMode === "source"} aria-label="Source mode" className={effectiveMode === "source" ? "on" : ""} onClick={() => setModeSaved("source")} title="Source mode">
-                  <Icon name="code" />
+                <button role="radio" aria-checked={effectiveMode === "source"} className={effectiveMode === "source" ? "on" : ""} onClick={() => setModeSaved("source")} title="Source mode">
+                  Source
                 </button>
-                <button role="radio" aria-checked={effectiveMode === "split"} aria-label="Edit and preview" className={effectiveMode === "split" ? "on" : ""} onClick={() => setModeSaved("split")} title="Edit and preview">
-                  <Icon name="split" />
+                <button role="radio" aria-checked={effectiveMode === "split"} className={effectiveMode === "split" ? "on" : ""} onClick={() => setModeSaved("split")} title="Edit and preview">
+                  Split
                 </button>
-                <button role="radio" aria-checked={effectiveMode === "read"} aria-label="Reading view" className={effectiveMode === "read" ? "on" : ""} onClick={() => setModeSaved("read")} title="Reading view">
-                  <Icon name="book" />
+                <button role="radio" aria-checked={effectiveMode === "read"} className={effectiveMode === "read" ? "on" : ""} onClick={() => setModeSaved("read")} title="Reading view">
+                  Read
                 </button>
               </div>
             )
           )}
-          {!narrow && !board && (
+          {!narrow && !tight && !board && (
             <button
               className={`icon-btn${fullWidth ? " on" : ""}`}
               onClick={() => setFullWidth(!fullWidth)}
@@ -722,7 +807,7 @@ export function NoteView(props: Props) {
               <Icon name="width" />
             </button>
           )}
-          <Menu label="More" items={() => noteMenu().map((c) => ({ label: c.title, icon: c.icon, danger: c.danger, href: c.href?.(currentCtx()), onSelect: c.href ? undefined : () => c.run(currentCtx()) }))} />
+          <Menu label="More" items={noteMenuItems} />
           <PanelToggle side="right" open={props.rightOpen} onToggle={props.onToggleRight} />
         </div>
       </header>
@@ -750,12 +835,13 @@ export function NoteView(props: Props) {
             readOnly={readOnly || !(synced || localReady)}
             ready={synced || localReady}
             folder={folder}
+            path={notePath}
             onOpenLink={(target) => props.onOpenLink(target, note?.path ?? "")}
             onActions={(a) => provide("board", a)}
           />
         </div>
       ) : (
-      <div className="note-body" data-synced={synced || undefined}>
+      <div className="note-body" data-synced={(synced && !!note) || undefined}>
         {!synced && !localReady && <div className="loading-bar" />}
         <div className="pane edit-pane" hidden={effectiveMode === "read"}>
           <Editor
@@ -763,7 +849,10 @@ export function NoteView(props: Props) {
             ytext={ytext}
             commentRanges={commentRanges}
             awareness={provider.awareness}
-            readOnly={readOnly || !(synced || localReady)}
+            // A viewer never types (words the server would never take): the collection's role
+            // says so at once, so on a slow connection an editor's first tap raises the keyboard
+            // as soon as the text is here, without waiting for the note's details.
+            readOnly={readOnly || !(note || summary) || !(synced || localReady)}
             livePreview={effectiveMode === "edit"}
             vaultId={vaultId}
             notes={() => props.notes}
@@ -772,6 +861,8 @@ export function NoteView(props: Props) {
             onOpenLink={(target) => props.onOpenLink(target, note?.path ?? "")}
             typeNote={!!note && isTypePath(note.path)}
             noteId={noteId}
+            userId={user.id}
+            notePath={note?.path}
             typewriter={focusMode}
             onStats={setStats}
             placeKey={`${vaultId}:${noteId}`}
@@ -788,14 +879,39 @@ export function NoteView(props: Props) {
 
       {!readOnly && !board && effectiveMode !== "read" && (
         <div className="format-bar only-touch">
-          <button onClick={() => editor.current?.insert("[[")} aria-label="Link">[[ ]]</button>
-          <button onClick={() => editor.current?.insert("#")} aria-label="Tag">#</button>
-          <button onClick={() => editor.current?.wrap("**")} aria-label="Bold">
+          {/* Most used first; the edge fades while there's more to scroll to. */}
+          <div className="format-scroll" ref={fadeWhileMore} onScroll={(e) => fadeWhileMore(e.currentTarget)}>
+          <button onClick={() => editor.current?.undo()} aria-label="Undo">
+            <Icon name="undo" />
+          </button>
+          <button onClick={() => editor.current?.redo()} aria-label="Redo">
+            <Icon name="redo" />
+          </button>
+          <button onClick={() => editor.current?.insertLinePrefix("## ")} aria-label="Heading">
+            H
+          </button>
+          <button onClick={() => editor.current?.toggleMark("**")} aria-label="Bold">
             <b>B</b>
           </button>
-          <button onClick={() => editor.current?.wrap("*")} aria-label="Italic">
+          <button onClick={() => editor.current?.toggleMark("*")} aria-label="Italic">
             <i>I</i>
           </button>
+          <button onClick={() => editor.current?.insertLinePrefix("- [ ] ")} aria-label="Task">
+            <Icon name="check" />
+          </button>
+          <button onClick={() => editor.current?.insertLinePrefix("- ")} aria-label="List">
+            <Icon name="list" />
+          </button>
+          {/* No Tab key on a phone: these are it, for nesting a list. */}
+          <button onClick={() => editor.current?.indent()} aria-label="Indent">
+            <Icon name="indent" />
+          </button>
+          <button onClick={() => editor.current?.indent(true)} aria-label="Outdent">
+            <Icon name="outdent" />
+          </button>
+          {/* The picker opens with them, as it does when they're typed. */}
+          <button onClick={() => editor.current?.insert("[[", true)} aria-label="Link">[[ ]]</button>
+          <button onClick={() => editor.current?.insert("#", true)} aria-label="Tag">#</button>
           <button
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => COMMANDS.find((c) => c.id === "format.colour")!.run(currentCtx())}
@@ -806,20 +922,10 @@ export function NoteView(props: Props) {
           <button onClick={() => picker.current?.click()} aria-label="Insert picture">
             <Icon name="image" />
           </button>
-          <button onClick={() => editor.current?.insertLinePrefix("- [ ] ")} aria-label="Task">
-            <Icon name="check" />
-          </button>
-          <button onClick={() => editor.current?.insertLinePrefix("- ")} aria-label="List">
-            <Icon name="list" />
-          </button>
-          <button onClick={() => editor.current?.insertLinePrefix("## ")} aria-label="Heading">
-            H
-          </button>
-          <button onClick={() => editor.current?.undo()} aria-label="Undo">
-            <Icon name="undo" />
-          </button>
-          <button onClick={() => editor.current?.redo()} aria-label="Redo">
-            <Icon name="redo" />
+          </div>
+          {/* Always in reach at the end, while the keyboard is up: the way to put it away. */}
+          <button className="format-done" onClick={() => editor.current?.hideKeyboard()} aria-label="Hide keyboard">
+            <Icon name="keyboard-down" />
           </button>
         </div>
       )}
@@ -845,6 +951,7 @@ export function NoteView(props: Props) {
               conv={inline.conv}
               vaultId={vaultId}
               notes={props.notes}
+              notePath={notePath}
               onOpenLink={(t) => props.onOpenLink(t, note?.path ?? "")}
               header={
                 <span className="ai-inline-name">
@@ -861,9 +968,15 @@ export function NoteView(props: Props) {
           // On a phone a bottom sheet, clear of the keyboard; on a laptop, under its line.
           return narrow ? <div className="ai-sheet">{chat}</div> : createPortal(chat, inlineHost);
         })()}
+      {medium && note && <MediumDialog vaultId={vaultId} noteId={noteId} title={note.title} onClose={() => setMedium(false)} />}
       {history && note && <History vaultId={vaultId} note={note} readOnly={readOnly} onClose={() => setHistory(false)} />}
     </div>
   );
+}
+
+/** The phone's format bar scrolls sideways: `more` while there are buttons past its right edge. */
+function fadeWhileMore(el: HTMLDivElement | null) {
+  if (el) el.classList.toggle("more", el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
 }
 
 // Replace ytext with next by editing only the span between their common prefix and suffix, so a

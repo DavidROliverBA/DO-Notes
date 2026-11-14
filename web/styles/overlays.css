@@ -582,8 +582,12 @@
   position: fixed;
   z-index: var(--z-menu);
   min-width: 200px;
+  /* its max-height is the room by its button (Menu.tsx): a short window scrolls it */
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .menu-item {
+  flex-shrink: 0;
   background: none;
   border: none;
   justify-content: flex-start;
@@ -611,6 +615,24 @@
 .menu-item.danger .icon {
   color: inherit;
 }
+/* a line between items, and a row that opens a submenu (› at its end) */
+.menu-sep {
+  flex-shrink: 0;
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+.menu-item .menu-chevron {
+  margin-left: auto;
+  padding-left: 12px;
+  display: flex;
+}
+.menu-item.has-submenu.expanded {
+  background: var(--bg3);
+}
+.menu.popover.submenu {
+  min-width: 180px;
+}
 .menu-button.open {
   background: var(--bg3);
   color: var(--text);
@@ -626,6 +648,9 @@
 }
 .menu.sheet {
   width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: none;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
@@ -634,6 +659,16 @@
   min-height: var(--tap);
   font-size: var(--text-input);
   padding: 10px 14px;
+}
+/* a submenu on a phone: the sheet's list, with Back at the top */
+.menu.sheet .menu-back {
+  color: var(--accent);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  margin-bottom: 4px;
+}
+.menu.sheet .menu-back .icon {
+  color: inherit;
 }
 .menu.sheet .menu-cancel {
   justify-content: center;
@@ -741,7 +776,7 @@
   padding: 0 4px;
   border-radius: var(--radius-sm);
 }
-@media (max-width: 820px) {
+@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
   .copy-row {
     flex-wrap: wrap;
   }
@@ -883,7 +918,7 @@
 .setup-type.added {
   background: color-mix(in srgb, var(--type-c) 14%, transparent);
 }
-@media (max-width: 820px) {
+@media (max-width: 820px), (max-height: 500px) and (pointer: coarse) {
   .setup-facts {
     grid-template-columns: 1fr;
     gap: 2px;
@@ -1181,4 +1216,88 @@
 .recovery-codes li {
   padding: 2px 0;
   user-select: all;
+}
+
+/* Folders to hub notes (F42 step 2): the preview's lists. */
+.hubs-preview ul {
+  margin: 4px 0 12px;
+  padding-left: 18px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.hubs-preview h4 {
+  margin: 12px 0 4px;
+  font-size: var(--text-ui);
+}
+
+/* Publish to Medium (MediumDialog.tsx): what Medium will lose, the steps, and its address. */
+.medium-dialog section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.medium-head {
+  margin: 0;
+  font-size: var(--text-ui);
+  font-weight: 600;
+}
+.medium-warnings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--text-ui);
+}
+.medium-warnings li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.medium-warnings li svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn);
+}
+.medium-steps {
+  margin: 0;
+  padding-left: 20px;
+  font-size: var(--text-ui);
+}
+.medium-steps li + li {
+  margin-top: 2px;
+}
+.medium-dialog p {
+  margin: 0;
+}
+.medium-already,
+.medium-done {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 0;
+}
+.medium-already a,
+.medium-done a:not(.button) {
+  overflow-wrap: anywhere;
+}
+.medium-link {
+  display: flex;
+  gap: 8px;
+}
+.medium-link input {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-input);
+}
+.medium-done .button.primary {
+  align-self: flex-start;
+}
+.medium-address {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }

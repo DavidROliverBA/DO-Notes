@@ -87,7 +87,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       />
       <ul id="palette-list" role="listbox" aria-label="Commands" tabIndex={-1}>
         {results.map((c, i) => (
-          <li key={c.id} id={`palette-opt-${i}`} role="option" aria-selected={i === sel} className={`${i === sel ? "on" : ""}${c.danger ? " danger" : ""}`} onMouseEnter={() => setSel(i)} onClick={() => run(c)}>
+          <li key={c.id} id={`palette-opt-${i}`} role="option" aria-selected={i === sel} className={`${i === sel ? "on" : ""}${c.danger ? " danger" : ""}`} onMouseMove={() => setSel(i)} onClick={() => run(c)}>
             {c.icon && <Icon name={c.icon} size={16} />}
             <span className="palette-title">{c.title}</span>
             {c.shortcut ? <kbd>{c.shortcut}</kbd> : <small>{c.group}</small>}

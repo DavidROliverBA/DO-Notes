@@ -68,8 +68,18 @@ it's built.
   section, in Live Preview and reading view, three deep, with loops cut off. A link to a typed
   note on a line of its own shows as a card with its type and key properties (each type can turn
   cards off).
-- **Weblinks:** a link shared from the iPhone (or ⌘K → Save a web link) becomes a Weblink note
-  with the page's title, summary, site and picture, fetched safely by the server.
+- **Journal reminders and Journey:** a daily reminder to write, scheduled by the iPhone and Mac
+  apps, that opens a new entry and skips a day already written; and the journal's import takes
+  Journey's ZIP export as well as Day One's.
+- **Weblinks:** a link shared from the iPhone (or ⌘K → Save a web link, or the clipper) becomes a
+  Weblink note with the page's title, summary, site and picture, fetched safely by the server, and
+  **the whole article** under `## Article`: Markdown with its pictures stored, its author, date,
+  word count and reading time. The clipper sends the page as you see it, so pages you're signed
+  in to are kept too. Saved articles stay off published sites. An assistant you choose can
+  **summarise** each one as it's saved (a summary, key points and tags, above your notes), and
+  **Bring in cards from Recall** turns your Recall library into Weblink notes the same way.
+  **Review** brings saved articles back at growing intervals (spaced repetition), with their
+  summary and an optional quiz from your assistant. The clipper works in Safari on the iPhone too.
 - **Tasks, bookmarks and mentions:** every `- [ ]` in the collection on one Tasks page (open or done,
   by note or by due date, ticked in place); bookmarks at the top of your sidebar; the side panel
   lists notes that mention this one without linking, with one-click Link; the file tree sorts by

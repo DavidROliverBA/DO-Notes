@@ -21,7 +21,7 @@ targets:
   Commonplace:
     type: application
     platform: iOS
-    sources: [App, Shared, Intents, Assets.xcassets]
+    sources: [App, Shared, Intents, AI, Assets.xcassets]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
@@ -30,6 +30,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: DO Notes
+        # Only standard encryption (HTTPS): App Store Connect needn't ask at each upload.
+        ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CPServerURL: $(SERVER_SCHEME)://$(SERVER_HOST)
@@ -69,6 +71,54 @@ targets:
     dependencies:
       - target: Share
       - target: Widget
+      - target: SafariClipperIOS
+
+  # The DO Notes Clipper in Safari on the iPhone: the Mac's extension (SafariClipper) and the same
+  # clipper/ files, with the capture token the app keeps in its app group's keychain.
+  SafariClipperIOS:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SafariClipper/SafariWebExtensionHandler.swift
+      - Shared/AppConfig.swift
+      - Shared/TokenStore.swift
+      - path: ../clipper/manifest.json
+        buildPhase: resources
+      - path: ../clipper/background.js
+        buildPhase: resources
+      - path: ../clipper/clip.js
+        buildPhase: resources
+      - path: ../clipper/popup.html
+        buildPhase: resources
+      - path: ../clipper/popup.js
+        buildPhase: resources
+      - path: ../clipper/options.html
+        buildPhase: resources
+      - path: ../clipper/options.js
+        buildPhase: resources
+      - path: ../clipper/clipper.css
+        buildPhase: resources
+      - path: ../clipper/icons
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).safari
+    info:
+      path: SafariClipperIOS/Info.plist
+      properties:
+        CFBundleDisplayName: DO Notes Clipper
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CPServerURL: $(SERVER_SCHEME)://$(SERVER_HOST)
+        CPAppGroup: $(APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    entitlements:
+      path: SafariClipperIOS/SafariClipper.entitlements
+      properties:
+        com.apple.security.application-groups: [$(APP_GROUP)]
 
   # The home-screen and lock-screen widgets (F36): a tap opens quick capture.
   Widget:
@@ -123,7 +173,7 @@ targets:
   CommonplaceMac:
     type: application
     platform: macOS
-    sources: [Mac, Shared, Intents, Assets.xcassets]
+    sources: [Mac, Shared, Intents, AI, Assets.xcassets]
     settings:
       base:
         PRODUCT_NAME: DO Notes
@@ -136,6 +186,8 @@ targets:
       path: Mac/Info.plist
       properties:
         CFBundleDisplayName: DO Notes
+        # Only standard encryption (HTTPS): App Store Connect needn't ask at each upload.
+        ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CPServerURL: $(CLOUD_SCHEME)://$(CLOUD_HOST)
@@ -314,6 +366,7 @@ schemes:
         Commonplace: all
         Share: all
         Widget: all
+        SafariClipperIOS: all
     test:
       config: Debug
       targets: [CommonplaceTests, CommonplaceUITests]

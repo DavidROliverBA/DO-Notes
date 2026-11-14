@@ -84,6 +84,15 @@ export function formatTable(t: Table): string {
 }
 
 // Edits: each returns a new table.
+/** What a cell should say when someone leaves it, given what it said when they started (`was`),
+ *  what it says now (`now`: a collaborator may have changed it meanwhile) and what they typed.
+ *  null = nothing to write. When both changed it, neither is lost: theirs, then yours. */
+export function settleCell(was: string, now: string, typed: string): { text: string; clash: boolean } | null {
+  if (typed === was || typed === now) return null;
+  if (now === was) return { text: typed, clash: false };
+  return { text: `${now} / ${typed}`, clash: true };
+}
+
 export const setCell = (t: Table, row: number, col: number, text: string): Table =>
   row < 0 ? { ...t, header: t.header.map((c, i) => (i === col ? text : c)) } : { ...t, rows: t.rows.map((r, i) => (i === row ? r.map((c, j) => (j === col ? text : c)) : r)) };
 export const addRow = (t: Table, at: number): Table => ({ ...t, rows: [...t.rows.slice(0, at), t.header.map(() => ""), ...t.rows.slice(at)] });

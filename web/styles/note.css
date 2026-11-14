@@ -85,6 +85,39 @@
 .conn-disconnected {
   background: var(--danger);
 }
+.conn-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.conn-word {
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+.conn-word-disconnected {
+  color: var(--danger);
+}
+/* "Connecting" only if it lasts: opening a note connects in well under a second. */
+.conn-word-connecting {
+  animation: conn-word-late var(--dur) var(--ease) calc(var(--dur-loop) * 1.5) both;
+}
+@keyframes conn-word-late {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+/* The view modes say what they are, not four look-alike icons. */
+.segmented.view-modes button {
+  font-size: var(--text-small);
+  padding-inline: 8px;
+}
+/* Reading view: a first heading that only repeats the header's title. */
+.pane.preview > h1.title-repeat {
+  display: none;
+}
 .segmented {
   display: inline-flex;
   border: 1px solid var(--line);

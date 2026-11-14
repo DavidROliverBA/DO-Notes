@@ -13,6 +13,8 @@ import writing from "../../docs/help/writing.md" with { type: "text" };
 import links from "../../docs/help/links.md" with { type: "text" };
 import graph from "../../docs/help/graph.md" with { type: "text" };
 import organising from "../../docs/help/organising.md" with { type: "text" };
+import placing from "../../docs/help/placing.md" with { type: "text" };
+import map from "../../docs/help/map.md" with { type: "text" };
 import types from "../../docs/help/types.md" with { type: "text" };
 import tasks from "../../docs/help/tasks.md" with { type: "text" };
 import journal from "../../docs/help/journal.md" with { type: "text" };
@@ -52,6 +54,8 @@ export const ALL_HELP_PAGES: HelpPage[] = (
   ["graph", graph],
   ["boards", boards],
   ["organising", organising],
+  ["placing", placing],
+  ["map", map],
   ["types", types],
   ["tasks", tasks],
   ["journal", journal],

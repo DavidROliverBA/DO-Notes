@@ -23,6 +23,18 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         config.allowsInlineMediaPlayback = true
         // So the web client knows it's in the app (web/lib/iphoneApp.ts).
         config.applicationNameForUserAgent = "Mobile/15E148 Safari/604.1 CommonplaceApp/1.0"
+        // Apple's Writing Tools (Proofread, Rewrite) work in place in a note, as in Notes, rather
+        // than only in a panel. Grammarly's keyboard needs nothing here (docs/help/iphone.md).
+        if #available(iOS 18.0, *) { config.writingToolsBehavior = .complete }
+        // Apple Intelligence for an assistant (AI/AppleModel.swift, web/lib/appleModel.ts).
+        AppleModel.install(in: config)
+        // The app keeps the page above the keyboard itself (below), so the web client needn't
+        // work the keyboard's height out from the visual viewport (web/main.tsx).
+        if Self.nativeKeyboard {
+            config.userContentController.addUserScript(WKUserScript(source: "window.cpNativeKeyboard = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        // The system's text size, from the page's first paint (and when it changes: below).
+        config.userContentController.addUserScript(WKUserScript(source: Self.textSizeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -34,7 +46,65 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         web.isInspectable = true
         web.accessibilityIdentifier = "commonplace-web"
         webView = web
-        view = web
+        // The web view ends where the keyboard begins, and moves with it as it comes and goes:
+        // the page is simply shorter while you type, so the bar above the keyboard and the
+        // cursor are where the page thinks they are, with nothing for it to measure and no
+        // moment when the keyboard covers them.
+        let root = UIView()
+        root.backgroundColor = .systemBackground
+        web.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(web)
+        // With no keyboard the guide is the bottom of the screen, not of the safe area: the page
+        // lays itself out round the home indicator (env(safe-area-inset-bottom)).
+        root.keyboardLayoutGuide.usesBottomSafeArea = false
+        NSLayoutConstraint.activate([
+            web.topAnchor.constraint(equalTo: root.topAnchor),
+            web.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            web.bottomAnchor.constraint(equalTo: Self.nativeKeyboard ? root.keyboardLayoutGuide.topAnchor : root.bottomAnchor),
+        ])
+        view = root
+    }
+
+    /// Whether the app keeps the page above the keyboard itself (the default), or leaves it to
+    /// the page as a browser does. A way back without a new build, should an iOS release change
+    /// how the keyboard and web views get on: open commonplace://keyboard/web (or /native) and
+    /// start the app again.
+    private static let nativeKeyboardKey = "keyboardByPage"
+    static var nativeKeyboard: Bool { !UserDefaults.standard.bool(forKey: nativeKeyboardKey) }
+
+    /// Tells the page whether the keyboard is up (its Hide keyboard button, and the room the
+    /// formatting bar keeps for the home indicator: web/styles/format-bar.css).
+    @objc private func keyboardMoved(_ note: Notification) {
+        guard Self.nativeKeyboard, let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue, let window = view.window else { return }
+        // A hardware keyboard leaves only a thin bar on screen: that isn't "up".
+        let covered = window.bounds.intersection(window.convert(end, from: nil)).height
+        webView.evaluateJavaScript("document.documentElement.classList.toggle('keyboard-up', \(covered > 120))", completionHandler: nil)
+    }
+
+    /// The text size chosen in Settings → Display & Brightness → Text Size (Dynamic Type) scales
+    /// the whole page, as it does in other apps. Only up: smaller would put text boxes under the
+    /// 16px at which iOS zooms the page for them.
+    @objc private func textSizeChanged() {
+        webView.evaluateJavaScript(Self.textSizeScript, completionHandler: nil)
+    }
+
+    /// CSS zoom on the page's root, which lays the page out again at the new size (the web
+    /// view's own pageZoom only magnifies it, off the edge of the screen).
+    private static var textSizeScript: String {
+        let scale = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17) / 17
+        // No more than a fifth bigger: beyond that a phone's width has no room left for a note's
+        // title beside its buttons.
+        let zoom = (min(max(scale, 1), 1.2) * 100).rounded() / 100
+        // Zoom scales lengths, the screen's height among them, so the app's height is divided by
+        // it (--vvh: web/styles/layout.css; with the keyboard left to the page, web/main.tsx does it).
+        return """
+        (function () { var s = document.documentElement.style, z = \(zoom);
+          s.zoom = z === 1 ? '' : String(z);
+          if (window.cpNativeKeyboard) { if (z === 1) s.removeProperty('--vvh'); else s.setProperty('--vvh', 'calc(100dvh / ' + z + ')'); }
+          else window.dispatchEvent(new Event('resize'));
+        })()
+        """
     }
 
     override func viewDidLoad() {
@@ -44,6 +114,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         webView.load(URLRequest(url: pending ?? server))
         pending = nil
         NotificationCenter.default.addObserver(self, selector: #selector(cameBack), name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(textSizeChanged), name: UIContentSizeCategory.didChangeNotification, object: nil)
         // Signing in and out are fetches in the web client, not page loads: the cookie says so.
         webView.configuration.websiteDataStore.httpCookieStore.add(self)
     }
@@ -61,6 +133,11 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // commonplace://capture: the widget's quick capture (F36), a sheet over the page.
         if url.scheme == "commonplace", url.host == "capture" {
             presentCapture()
+            return
+        }
+        // commonplace://keyboard/web or /native: see `nativeKeyboard`. Takes effect at the next start.
+        if url.scheme == "commonplace", url.host == "keyboard" {
+            UserDefaults.standard.set(url.path == "/web", forKey: Self.nativeKeyboardKey)
             return
         }
         var target: URL?

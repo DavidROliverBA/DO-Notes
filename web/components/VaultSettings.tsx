@@ -2,6 +2,7 @@
 // GitHub collection sends its changes (F19), members and invitations, import, export, and leave or
 // delete.
 
+import { FolderHubs } from "./FolderHubs";
 import { exportAixf } from "../lib/aixf";
 import { useEffect, useRef, useState } from "react";
 import { api, type Role, type User, type Vault } from "../lib/api";
@@ -31,6 +32,8 @@ interface Report {
   attachments: number;
   errors: { path: string; error: string }[];
   typesAdded?: string[];
+  linksMatched?: number;
+  ambiguous?: { path: string; link: string }[];
 }
 
 /** "System", "System and App", "System, App and Store". */
@@ -176,6 +179,8 @@ export function VaultSettings({ vault, user, onClose, onChanged }: { vault: Vaul
 
       {vault.git_repo && <GitHubSending vault={vault} />}
 
+      {isOwner && !vault.cloud && <FolderHubs vault={vault} onChanged={onChanged} />}
+
       <section className="settings-section">
         <h3>Members</h3>
         <ul className="members">
@@ -272,6 +277,21 @@ export function VaultSettings({ vault, user, onClose, onChanged }: { vault: Vaul
             <div className="report">
               Imported: {report.created} new, {report.updated} updated, {report.attachments} attachments, {report.skipped} skipped.
               {report.typesAdded?.length ? ` Added the ${listed(report.typesAdded)} ${report.typesAdded.length === 1 ? "type" : "types"}, which the notes use.` : ""}
+              {report.linksMatched ? ` Matched ${report.linksMatched} ${report.linksMatched === 1 ? "link" : "links"} to pictures by file name.` : ""}
+              {report.ambiguous?.length ? (
+                <details>
+                  <summary>
+                    {report.ambiguous.length} {report.ambiguous.length === 1 ? "link" : "links"} left as {report.ambiguous.length === 1 ? "it was" : "they were"}: more than one file has that name
+                  </summary>
+                  <ul>
+                    {report.ambiguous.map((a, i) => (
+                      <li key={i}>
+                        {a.path}: {a.link}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               {report.errors.length > 0 && (
                 <details>
                   <summary>{report.errors.length} problems</summary>

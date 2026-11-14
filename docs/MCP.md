@@ -1,3 +1,4 @@
+| `share_note` | Share one note by link (as Share in the app): a read-only snapshot page anyone with the link can open; returns the full link. `stop: true` takes it down | ✓ |
 # Connect Claude to DO Notes (MCP)
 
 DO Notes runs a [Model Context Protocol](https://modelcontextprotocol.io) server at `/mcp`.
@@ -84,9 +85,30 @@ A client that can sign in (above) doesn't need a token at all.
 | `set_type` | Say what a note is and fill in its properties (choices checked) | ✓ |
 | `create_type` | Make a new type: properties, icon, colour, template | ✓ |
 | `merge_notes` | Fold a duplicate into another note, relink it, and send it to Trash | ✓ |
+| `add_attachment` | Store a picture or file (base64) in the attachments folder, or a folder you name; returns its path and the Markdown to embed it | ✓ |
 | `copy_to_vault` | Copy a note or folder to another collection (with its pictures and type), or move it: the original goes to Trash | ✓ |
 
 A note can be named by its path (`Projects/Kitchen.md`) or its title, as in a `[[wikilink]]`.
+
+### Notes with pictures
+
+To publish a note with diagrams in one go, an agent adds the pictures first, then writes the note:
+
+1. `add_attachment` for each picture: `name` (`01-topology.png`), `content_base64` (the file's
+   bytes, as base64), and optionally `folder` (`attachments` if left out) and `vault`. It returns
+   `path` (where the file went; a name already taken there is numbered, `01-topology 1.png`),
+   `markdown` (`![[attachments/01-topology.png]]`, as the editor inserts a pasted picture) and
+   `markdown_link` (the same as a standard `![](…)` image).
+2. `create_note` (or `edit_note`) with that Markdown where each picture goes.
+
+The file goes through the same code as a picture pasted into a note: the same 25 MB limit and the
+same file types (pictures: `.png`, `.jpg`, `.gif`, `.webp`, `.svg`, `.avif`, `.heic`; also
+`.pdf`, audio, video, `.csv`, `.txt`, `.zip`), large photos shrunk and HEIC turned into JPEG, and
+the same check that the library has room. A picture's content must match its name (a `.png` must
+be a PNG). An SVG is kept as it is, as an uploaded one is, and, like every file, is only ever
+shown as a picture or served with a policy that runs no script. Anything else is refused with the
+reason. `add_attachment` needs write access, like the other writing tools, and is only offered
+over MCP, not to the in-app assistant.
 A collection can be named by its id or its name, and can be left out if you have only one.
 
 ## Safety

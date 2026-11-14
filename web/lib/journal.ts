@@ -54,6 +54,7 @@ export function journalChanged(): void {
 export const useJournalChanges = () => useSyncExternalStore((f) => (changeListeners.add(f), () => void changeListeners.delete(f)), () => changes);
 
 export interface ImportSummary {
+  source?: "Day One" | "Journey";
   entries: number;
   days: number;
   empty: number;
@@ -75,7 +76,8 @@ export function pickFile(accept: string): Promise<File | null> {
   });
 }
 
-/** Import a Day One export (Export → JSON in Day One: a zip) into a collection's daily notes:
+/** Import a Day One export (Export → JSON in Day One: a zip) or a Journey one (Export to ZIP)
+ *  into a collection's daily notes:
  *  counted first, then asked, then written. True when something was imported. */
 export async function importDayOne(vault: { id: number; name: string }): Promise<boolean> {
   const file = await pickFile(".zip,.json,application/zip,application/json");
@@ -97,7 +99,7 @@ export async function importDayOne(vault: { id: number; name: string }): Promise
       plan.already ? `${count(plan.already, "entry is", "entries are")} already there and will be left out.` : "",
       plan.empty ? `${count(plan.empty, "empty entry", "empty entries")} will be skipped.` : "",
     ];
-    if (!(await confirmDialog({ title: `Import ${count(plan.entries, "entry", "entries")} from Day One?`, message: notes.filter(Boolean).join(" "), action: "Import" }))) return false;
+    if (!(await confirmDialog({ title: `Import ${count(plan.entries, "entry", "entries")} from ${plan.source ?? "Day One"}?`, message: notes.filter(Boolean).join(" "), action: "Import" }))) return false;
     const done = await send(false);
     journalChanged();
     toast(`Imported ${count(done.entries, "entry", "entries")} into ${count(done.days, "day")}`);

@@ -1,6 +1,6 @@
 // Every action in one list (docs/PRINCIPLES.md §1–2). The ⌘K palette shows all that apply, the
-// note's ⋯ menu shows those marked `noteMenu`, and the editor's `/` menu those marked `slash`,
-// so an action is named, iconed and behaves the same wherever it's found.
+// note's ⋯ menu those marked `noteMenu` (grouped as NOTE_MENU says), and the editor's `/` menu
+// those marked `slash`, so an action is named, iconed and behaves the same wherever it's found.
 //
 // Screens publish what they can do with provide(): App the app-wide actions, the sidebar its
 // own, an open note its actions and editor. It's module state, so CodeMirror (outside React)
@@ -13,6 +13,7 @@ import { panel } from "./aiPanel";
 import type { Mode } from "../components/NoteView";
 import { formatDate, isoDay } from "./templates";
 import { chooseDialog, promptDialog, toast, toastError } from "../ui/overlays";
+import { MENU_SEPARATOR, type MenuItem } from "../ui/Menu";
 import { STATUS_COLOURS, statusMarkdown } from "../../src/blocks";
 import { PALETTE } from "./colours";
 import { openHelp } from "./help";
@@ -68,11 +69,15 @@ export interface AppActions {
   findNote(): void;
   search(): void;
   graph(): void;
+  /** The map (F42 step 3). */
+  map?: () => void;
   /** The graph page centred on the open note (null when no note is open). */
   graphHere: (() => void) | null;
   /** Every task in the vault. */
   tasks(): void;
   journal(): void;
+  /** Review of saved articles (src/review.ts). */
+  review?: () => void;
   home(): void;
   today(): void;
   newNote(): void;
@@ -81,7 +86,6 @@ export interface AppActions {
   newTyped(type?: string): void;
   newType(): void;
   /** A new, empty board (F11). */
-  newBoard(): void;
   /** Save a web page as a Weblink note. */
   saveLink(): void;
   isAdmin: boolean;
@@ -94,8 +98,10 @@ export interface AppActions {
   tour(kind: "full" | "new"): void;
   /** The AI side panel (⌘J). */
   askAi(): void;
-  /** F24: import a Day One export into this collection's journal. */
+  /** F24: import a Day One or Journey export into this collection's journal. */
   importDayOne(): void;
+  /** Bring in cards from Recall (src/recallImport.ts). */
+  importRecall?: () => void;
   /** F24: the assistant, given the last seven days of the journal. */
   reflect(): void;
   /** /boyai: add an assistant. */
@@ -130,6 +136,8 @@ export interface SidebarActions {
 }
 export interface NoteActions {
   readOnly: boolean;
+  /** Summarise a Weblink note's saved article (editors, when there's an article). */
+  summarise?(): void;
   /** F30 step 4: send this Weblink note's address to Longview (only when it's on). */
   sendToLongview?(): void;
   /** F41: a note of a landscape brought in from Floe: update it, open it in Floe. */
@@ -138,6 +146,8 @@ export interface NoteActions {
   floeDiagrams?(): void;
   /** F38: share this note by link, or manage its link. */
   shareLink?(): void;
+  /** Publish to Medium: share the note in a form Medium imports (editors only, as sharing). */
+  publishToMedium?(): void;
   /** L3: comment on the selected words (absent for viewers and the standalone file). */
   comment?(): void;
   /** F39: whether you follow this note, and following or not. */
@@ -154,6 +164,10 @@ export interface NoteActions {
   aixfId: string | null;
   rename(): void;
   moveTo(): void;
+  /** Put it under another note (F42: writes its part-of). */
+  placeUnder?: () => void;
+  /** Open the map with only this note and what's in it (F42 step 6). */
+  openAsMap?: () => void;
   /** Copy or move it to another of your vaults; `canSend` when there's one you can add to. */
   sendTo(move: boolean): void;
   canSend: boolean;
@@ -171,15 +185,28 @@ export interface NoteActions {
   /** Its look (F28): the emoji icon, the cover property as written, and the page width. */
   look: { icon: string | null; cover: string | null; width: "wide" | "full" | null };
 }
+/** The open map (F42 step 6). */
+export interface MapActions {
+  /** Every relationship on the map as a sentence (for screen readers, and to check). */
+  listRelationships(): void;
+  /** The selected note, if any. */
+  selected: string | null;
+  relateTo(): void;
+  tidyHere(): void;
+  /** Open the selected box as a map of its own. */
+  openAsMap: (() => void) | null;
+}
+
 export interface Ctx {
   app: AppActions | null;
   sidebar: SidebarActions | null;
   note: NoteActions | null;
   /** An open board (F11). */
   board: BoardActions | null;
+  map: MapActions | null;
 }
 
-const ctx: Ctx = { app: null, sidebar: null, note: null, board: null };
+const ctx: Ctx = { app: null, sidebar: null, note: null, board: null, map: null };
 // The standalone file (standalone/) has no server, so it offers only the commands that work
 // without one: offerOnly() names them, and every list below leaves the rest out.
 let only: Set<string> | null = null;
@@ -204,7 +231,7 @@ export interface Command {
   shortcut?: string;
   /** In the editor's `/` menu. */
   slash?: boolean;
-  /** In the note's ⋯ menu (in list order). */
+  /** In the note's ⋯ menu, where NOTE_MENU puts it. */
   noteMenu?: boolean;
   danger?: boolean;
   /** A link (downloads) rather than an action. */
@@ -275,7 +302,7 @@ export const COMMANDS: Command[] = [
     when: editing,
     run: (c) => void pickColour(ed(c)),
   },
-  insert("date", "Today's date", "calendar", "now day iso", (e) => e.insert(formatDate(new Date(), "YYYY-MM-DD"))),
+  insert("today", "Today's date", "calendar", "now day iso", (e) => e.insert(formatDate(new Date(), "YYYY-MM-DD"))),
   insert("time", "Current time", "clock", "now hour", (e) => e.insert(formatDate(new Date(), "HH:mm"))),
   {
     id: "insert.picture",
@@ -352,8 +379,10 @@ export const COMMANDS: Command[] = [
   { id: "note.floe-update", title: "Update from Floe", group: "Note", icon: "arrow-down", keywords: "floe landscape architecture refresh sync pull", noteMenu: true, when: (c) => !!c.note?.floe && writable(c), run: (c) => c.note!.floe!.update() },
   { id: "note.floe-open", title: "Open in Floe", group: "Note", icon: "globe", keywords: "floe landscape architecture model", noteMenu: true, when: (c) => !!c.note?.floe?.open, run: (c) => c.note!.floe!.open!() },
   { id: "note.floe-diagrams", title: "Update Floe diagrams", group: "Note", icon: "graph", keywords: "floe mermaid c4 refresh diagram", noteMenu: true, when: (c) => !!c.note?.floeDiagrams && writable(c), run: (c) => c.note!.floeDiagrams!() },
+  { id: "note.summarise", title: "Summarise article", group: "Note", icon: "sparkle", keywords: "summary summarise summarize ai key points tags article weblink read later recall", noteMenu: true, when: (c) => !!c.note?.summarise, run: (c) => c.note!.summarise!() },
   { id: "note.longview", title: "Send to Longview…", group: "Note", icon: "send", keywords: "longview save url article knowledge base weblink", noteMenu: true, when: (c) => !!c.note?.sendToLongview, run: (c) => c.note!.sendToLongview!() },
   { id: "note.share", title: "Share by link…", group: "Note", icon: "globe", keywords: "public read only page send someone url private link", noteMenu: true, when: (c) => !!c.note?.shareLink, run: (c) => c.note!.shareLink!() },
+  { id: "note.medium", title: "Publish to Medium…", group: "Note", icon: "upload", keywords: "medium blog article story import post publish share", noteMenu: true, when: (c) => !!c.note?.publishToMedium, run: (c) => c.note!.publishToMedium!() },
   { id: "note.comment", title: "Comment…", group: "Note", icon: "edit", keywords: "comment note remark discuss reply annotate feedback", noteMenu: true, when: (c) => !!c.note?.comment, run: (c) => c.note!.comment!() },
   { id: "note.follow", title: "Follow this note", group: "Note", icon: "eye", keywords: "watch notify subscribe changes tell me", noteMenu: true, when: (c) => !!c.note?.setFollowing && !c.note.following, run: (c) => c.note!.setFollowing!(true) },
   { id: "note.unfollow", title: "Stop following", group: "Note", icon: "eye", keywords: "unwatch unsubscribe notify", noteMenu: true, when: (c) => !!c.note?.setFollowing && !!c.note.following, run: (c) => c.note!.setFollowing!(false) },
@@ -370,6 +399,7 @@ export const COMMANDS: Command[] = [
   { id: "note.unfold", title: "Unfold all", group: "Note", icon: "chevron", keywords: "expand open sections show folded", when: (c) => !!c.note?.editor && c.note.mode !== "read", run: (c) => c.note!.editor!.unfoldAll() },
   { id: "note.wide", title: "Wide page", group: "Note", icon: "panel", keywords: "width full wider page layout", when: (c) => editing(c) && !c.note!.look.width, run: (c) => ed(c).setProperty("width", "wide") },
   { id: "note.narrow", title: "Normal page width", group: "Note", icon: "panel", keywords: "width narrow page layout", when: (c) => editing(c) && !!c.note!.look.width, run: (c) => ed(c).setProperty("width", null) },
+  { id: "note.place", title: "Place under…", group: "Note", icon: "rows", keywords: "part of parent put inside explorer relationship hub file under", noteMenu: true, when: (c) => writable(c) && !!c.note?.placeUnder, run: (c) => c.note!.placeUnder!() },
   { id: "note.move", title: "Move to…", group: "Note", icon: "folder", keywords: "file folder organise", noteMenu: true, when: writable, run: (c) => c.note!.moveTo() },
   { id: "note.copyvault", title: "Copy to another collection…", group: "Note", icon: "copy", keywords: "vault duplicate collection repo github send", noteMenu: true, when: (c) => !!c.note?.canSend, run: (c) => c.note!.sendTo(false) },
   { id: "note.movevault", title: "Move to another collection…", group: "Note", icon: "vault", keywords: "vault transfer collection repo github send", noteMenu: true, when: (c) => writable(c) && c.note!.canSend, run: (c) => c.note!.sendTo(true) },
@@ -378,7 +408,6 @@ export const COMMANDS: Command[] = [
   // ── Create, go, vault (the palette) ────────────────────────────────────────────────────
   { id: "create.note", title: "New note", group: "Create", icon: "plus", shortcut: "⌥N", keywords: "add page", when: canCreate, run: (c) => c.app!.newNote() },
   { id: "create.template", title: "New note from template", group: "Create", icon: "template", when: canCreate, run: (c) => c.app!.newFromTemplate() },
-  { id: "create.board", title: "New board", group: "Create", icon: "graph", keywords: "canvas whiteboard visual cards map heptabase scrintal mind", when: canCreate, run: (c) => c.app!.newBoard() },
   { id: "board.text", title: "Add a text card", group: "Note", icon: "text", keywords: "board canvas card write", when: (c) => !!c.board && writable(c), run: (c) => c.board!.addText() },
   { id: "board.note", title: "Add a note to the board…", group: "Note", icon: "file", keywords: "board canvas card existing", when: (c) => !!c.board && writable(c), run: (c) => c.board!.addNote() },
   { id: "board.newnote", title: "New note on the board…", group: "Note", icon: "plus", keywords: "board canvas card create", when: (c) => !!c.board && writable(c), run: (c) => c.board!.newNote() },
@@ -414,9 +443,17 @@ export const COMMANDS: Command[] = [
   { id: "go.search", title: "Search", group: "Go", icon: "search", shortcut: "⌘⇧F", keywords: "full text find in notes", when: (c) => !!c.app, run: (c) => c.app!.search() },
   { id: "journal.new", title: "New journal entry", group: "Create", icon: "edit", keywords: "journal diary day one write today reflect entry", noteMenu: true, when: (c) => !!c.app, run: () => newJournalEntry() },
   { id: "journal.reflect", title: "Reflect on this week", group: "Create", icon: "sparkle", keywords: "journal week review summary diary ai assistant think", when: (c) => !!c.app, run: (c) => c.app!.reflect() },
-  { id: "journal.import", title: "Import from Day One", group: "Collection", icon: "upload", keywords: "journal diary dayone export json zip", when: (c) => !!c.app?.canWrite, run: (c) => c.app!.importDayOne() },
+  { id: "recall.import", title: "Bring in cards from Recall…", group: "Collection", icon: "download", keywords: "recall import cards articles videos read later weblinks migrate", when: (c) => !!c.app?.canWrite && !!c.app.importRecall, run: (c) => c.app!.importRecall!() },
+  { id: "journal.import", title: "Import from Day One or Journey", group: "Collection", icon: "upload", keywords: "journal diary dayone day one journey export json zip import", when: (c) => !!c.app?.canWrite, run: (c) => c.app!.importDayOne() },
+  { id: "go.review", title: "Review saved articles", group: "Go", icon: "history", keywords: "review remember spaced repetition quiz articles weblinks read later recall", when: (c) => !!c.app?.review, run: (c) => c.app!.review!() },
   { id: "go.journal", title: "Journal", group: "Go", icon: "book", keywords: "diary entries on this day day one", when: (c) => !!c.app, run: (c) => c.app!.journal() },
   { id: "go.tasks", title: "Tasks", group: "Go", icon: "check", keywords: "todo to-do checklist due open done", when: (c) => !!c.app, run: (c) => c.app!.tasks() },
+  { id: "map.list", title: "Relationships here", group: "View", icon: "list", keywords: "map lines list sentences screen reader arrows", when: (c) => !!c.map, run: (c) => c.map!.listRelationships() },
+  { id: "map.relate", title: "Relate to…", group: "Note", icon: "link", keywords: "map connect relationship line part of depends references", when: (c) => !!c.map?.selected, run: (c) => c.map!.relateTo() },
+  { id: "map.tidyhere", title: "Tidy from here", group: "View", icon: "rows", keywords: "map mind map layout around this note floe elk", when: (c) => !!c.map?.selected, run: (c) => c.map!.tidyHere() },
+  { id: "map.openbox", title: "Open as map", group: "View", icon: "rows", keywords: "map box board zoom into on its own", when: (c) => !!c.map?.openAsMap, run: (c) => c.map!.openAsMap!() },
+  { id: "note.openmap", title: "Open as map", group: "Note", icon: "rows", keywords: "map box board areas", noteMenu: true, when: (c) => !!c.note?.openAsMap, run: (c) => c.note!.openAsMap!() },
+  { id: "go.map", title: "The map", group: "Go", icon: "rows", keywords: "areas boxes places relationships canvas board overview heptabase", when: (c) => !!c.app?.map, run: (c) => c.app!.map!() },
   { id: "go.graph", title: "Graph view", group: "Go", icon: "graph", keywords: "map links network", when: (c) => !!c.app, run: (c) => c.app!.graph() },
   { id: "go.graph.here", title: "This note in the graph", group: "Go", icon: "graph", keywords: "map links network local neighbourhood around", when: (c) => !!c.app?.graphHere, run: (c) => c.app!.graphHere!() },
   { id: "go.home", title: "Collection home", group: "Go", icon: "vault", keywords: "vault start recent", when: (c) => !!c.app, run: (c) => c.app!.home() },
@@ -454,11 +491,71 @@ export const COMMANDS: Command[] = [
   { id: "settings.admin", title: "Admin", group: "Settings", icon: "users", keywords: "accounts users create storage database", when: (c) => !!c.app?.isAdmin, run: () => openSettings("admin") },
 ];
 
-/** The note's ⋯ menu, in this order. View switches are there only on a phone, where the header
- *  has one Edit/Read toggle instead of the mode buttons. */
-const NOTE_MENU = ["note.source", "note.live", "view.focus", "view.unfocus", "journal.new", "note.bookmark", "note.unbookmark", "note.history", "note.download", "note.comment", "note.share", "note.longview", "note.floe-update", "note.floe-open", "note.floe-diagrams", "note.follow", "note.unfollow", "note.copylink", "note.copyid", "insert.property", "insert.relationship", "note.icon", "note.cover", "insert.picture", "insert.template", "note.rename", "note.move", "note.copyvault", "note.movevault", "note.trash"];
-export function noteMenu(): Command[] {
-  return NOTE_MENU.map((id) => COMMANDS.find((c) => c.id === id)!).filter((c) => offered(c) && c.when(ctx) && (c.group !== "View" || !!ctx.note?.narrow));
+/** The note's ⋯ menu: commands by id, `SEP` lines, and named groups that open as submenus.
+ *  View switches are there only on a phone, where the header has one Edit/Read toggle instead of
+ *  the mode buttons. To add an item, put its id where it goes (a command needs `noteMenu: true`). */
+export const SEP = "-";
+export type NoteMenuSpec = string | { group: string; icon: string; items: string[] };
+export const NOTE_MENU: NoteMenuSpec[] = [
+  "note.source", "note.live", "view.focus", "view.unfocus",
+  SEP,
+  "note.bookmark", "note.unbookmark", "note.comment", "note.follow", "note.unfollow", "note.history",
+  SEP,
+  { group: "Add", icon: "plus", items: ["note.summarise", "insert.property", "insert.relationship", "insert.picture", "insert.template", "note.icon", "note.cover", "journal.new"] },
+  { group: "Share & export", icon: "send", items: ["note.share", "note.medium", "note.longview", "note.download", SEP, "note.copylink", "note.copyid"] },
+  { group: "Organise", icon: "folder", items: ["note.rename", "note.place", "note.move", "note.copyvault", "note.movevault", "note.openmap"] },
+  { group: "Floe", icon: "shapes", items: ["note.floe-update", "note.floe-diagrams", "note.floe-open"] },
+  SEP,
+  "note.trash",
+];
+
+/** What the ⋯ menu shows: a command, a line, or a group of them. */
+export type NoteMenuEntry = { command: Command } | { separator: true } | { group: string; icon: string; items: NoteMenuEntry[] };
+
+/** Lines only between items: none first, last or twice in a row. */
+function tidy(entries: NoteMenuEntry[]): NoteMenuEntry[] {
+  const out: NoteMenuEntry[] = [];
+  const isLine = (e: NoteMenuEntry | undefined) => !!e && "separator" in e;
+  for (const e of entries) if (!isLine(e) || (out.length && !isLine(out.at(-1)))) out.push(e);
+  while (isLine(out.at(-1))) out.pop();
+  return out;
+}
+
+/** Shape a menu spec with `pick` (a command id to the command, or null when it doesn't apply):
+ *  commands that don't apply are left out, then empty groups, a group of one becomes that item,
+ *  and lines are tidied. */
+export function shapeMenu(spec: NoteMenuSpec[], pick: (id: string) => Command | null): NoteMenuEntry[] {
+  const one = (id: string): NoteMenuEntry | null => {
+    if (id === SEP) return { separator: true };
+    const command = pick(id);
+    return command ? { command } : null;
+  };
+  const entries = spec.flatMap((s): NoteMenuEntry[] => {
+    if (typeof s === "string") return [one(s)].filter((e) => e !== null);
+    const items = tidy(s.items.map(one).filter((e) => e !== null));
+    if (items.length === 0) return [];
+    if (items.length === 1) return items;
+    return [{ group: s.group, icon: s.icon, items }];
+  });
+  return tidy(entries);
+}
+
+export function noteMenu(): NoteMenuEntry[] {
+  return shapeMenu(NOTE_MENU, (id) => {
+    const c = COMMANDS.find((c) => c.id === id);
+    return c && offered(c) && c.when(ctx) && (c.group !== "View" || !!ctx.note?.narrow) ? c : null;
+  });
+}
+
+/** The ⋯ menu as items for `<Menu>`, read when it opens. */
+export function noteMenuItems(): MenuItem[] {
+  const item = (e: NoteMenuEntry): MenuItem => {
+    if ("separator" in e) return MENU_SEPARATOR;
+    if ("group" in e) return { label: e.group, icon: e.icon, submenu: e.items.map(item) };
+    const c = e.command;
+    return { label: c.title, icon: c.icon, danger: c.danger, href: c.href?.(ctx), onSelect: c.href ? undefined : () => c.run(ctx) };
+  };
+  return noteMenu().map(item);
 }
 
 /** The commands that apply right now, optionally only those for one place. */

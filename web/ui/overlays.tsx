@@ -217,7 +217,7 @@ function ChooseView({ pending, opts }: { pending: Pending; opts: ChooseOpts }) {
         />
         <ul className="choose-list" ref={list} role="listbox">
           {shown.map((o, i) => (
-            <li key={o.value} role="option" aria-selected={i === sel} className={i === sel ? "on" : ""} onMouseEnter={() => setSel(i)} onClick={() => choose(o)}>
+            <li key={o.value} role="option" aria-selected={i === sel} className={i === sel ? "on" : ""} onMouseMove={() => setSel(i)} onClick={() => choose(o)}>
               {o.icon && <Icon name={o.icon} size={16} />}
               {o.swatch && <span className={`swatch-dot ${o.swatch}`} aria-hidden="true">{o.swatch.startsWith("tc-") ? "A" : ""}</span>}
               <span className="choose-label">{o.label}</span>

@@ -5,7 +5,7 @@
 // lines", which opens it again. ⌘⌥[ and ⌘⌥] fold and unfold where the cursor is; ⌘K has Fold
 // all headings and Unfold all.
 
-import { codeFolding, foldable, foldEffect, foldedRanges, foldKeymap, unfoldAll, unfoldEffect } from "@codemirror/language";
+import { codeFolding, foldable, foldEffect, foldedRanges, foldKeymap, syntaxTree, unfoldAll, unfoldEffect } from "@codemirror/language";
 import type { EditorState, Range, StateEffect } from "@codemirror/state";
 import { Decoration, type DecorationSet, type EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 
@@ -81,7 +81,10 @@ const chevrons = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       const folds = u.transactions.some((t) => t.effects.some((e) => e.is(foldEffect) || e.is(unfoldEffect)));
-      if (u.docChanged || u.viewportChanged || u.selectionSet || folds) this.decorations = this.build(u.view);
+      // Also when the parser catches up: what can fold comes from the syntax tree, which a slow
+      // device finishes after the first draw (headings had no › until the cursor moved).
+      const parsed = syntaxTree(u.state) !== syntaxTree(u.startState);
+      if (u.docChanged || u.viewportChanged || u.selectionSet || folds || parsed) this.decorations = this.build(u.view);
     }
     build(view: EditorView): DecorationSet {
       const { state } = view;
@@ -92,7 +95,8 @@ const chevrons = ViewPlugin.fromClass(
           const line = state.doc.lineAt(pos);
           const folded = !!foldedAt(state, line.to);
           if (folded || foldRange(state, line.from)) {
-            out.push(Decoration.widget({ widget: new ChevronWidget(line.from, folded), side: -1 }).range(line.to));
+            // side 1: after a cursor at the end of the line, so the cursor sits by the text.
+            out.push(Decoration.widget({ widget: new ChevronWidget(line.from, folded), side: 1 }).range(line.to));
             out.push(Decoration.line({ class: `cm-foldable${folded ? " cm-folded" : ""}${line.number === head ? " cm-fold-here" : ""}` }).range(line.from));
           }
           pos = line.to + 1;

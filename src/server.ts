@@ -1,11 +1,13 @@
-// HTTP + WebSocket server. Bun bundles the React client from web/index.html on the fly (with
-// hot reload under `bun run dev`), so there is no separate build step.
+// HTTP + WebSocket server. In development Bun bundles the React client from web/index.html on the
+// fly (with hot reload under `bun run dev`). In production the server builds it once at start-up
+// (src/assets.ts: split, hashed, pre-compressed, cached for a year); there is no separate build step.
 
 import { dirname, join } from "node:path";
 import index from "../web/index.html";
 import { apiRoutes } from "./api";
 import { sameOrigin, sessionHash } from "./auth";
 import { appSiteAssociation } from "./iosApp";
+import { ASSET_PREFIX, buildClient, compressJson } from "./assets";
 import { type CollabData, flushAll, onClose, onMessage, onOpen } from "./collab";
 import { sql } from "./db";
 import { backfill } from "./embed";
@@ -14,6 +16,7 @@ import { startScheduler } from "./gitAuto";
 import { startFolderSync } from "./folderSync";
 import { dbVersions, migrate } from "./migrate";
 import { adoptCanvasFiles, pruneRevisions, purgeTrash } from "./notes";
+import { pruneRestorePoints } from "./hubs";
 import { oauthRoutes } from "./oauth";
 import { serveSite } from "./publish";
 import { serveShared } from "./shareLink";
@@ -30,12 +33,13 @@ await migrate();
 const boards = await adoptCanvasFiles();
 if (boards) console.log(`kept ${boards} .canvas file${boards === 1 ? "" : "s"} as boards`);
 
-// Trash keeps notes for TRASH_DAYS, and each note its newest versions; tidy at boot and every
-// six hours.
+// Trash keeps notes for TRASH_DAYS, each note its newest versions, and restore points (F42) 30
+// days; tidy at boot and every six hours.
 const purge = () =>
   Promise.all([
     purgeTrash().then((n) => n && console.log(`purged ${n} notes from Trash`)),
     pruneRevisions().then((n) => n && console.log(`pruned ${n} old note versions`)),
+    pruneRestorePoints().then((n) => n && console.log(`pruned ${n} old restore points`)),
   ]).catch((e) => console.error("tidying failed:", e));
 void purge();
 setInterval(purge, 6 * 60 * 60 * 1000).unref();
@@ -50,13 +54,20 @@ await loadAliases();
 void startFolderSync().catch((e) => console.error("folder sync failed to start:", e));
 
 // ── security headers (N13) ──────────────────────────────────────────────────────────────────
-// Bun's HTML-bundle route takes no headers, so the bundle is mounted at a private path and the app's
-// own "/*" route serves its HTML with them: fetched once from that path over loopback in
-// production (the bundle never changes there), and on every request in development (it rebuilds
-// on edits). Its scripts, styles and icons are still served by Bun itself.
+// Bun's HTML-bundle route takes no headers, so in development the bundle is mounted at a private
+// path and the app's own "/*" route serves its HTML with them, fetched from that path over
+// loopback on every request (it rebuilds on edits); its scripts and styles are still served by Bun
+// itself. In production there is no such route: the client is built here at start-up, and "/*"
+// serves the built page with the same headers, its files coming from /assets/ (src/assets.ts).
 
 const development = process.env.NODE_ENV !== "production";
 const SHELL_PATH = `/__app-shell-${crypto.randomUUID()}`;
+// A build that fails stops the server: better than answering every page with an error.
+const client = development ? null : await buildClient();
+if (client) {
+  const sum = (k: "size" | "br") => client.files.reduce((n, f) => n + (k === "br" ? f.br || f.size : f.size), 0);
+  console.log(`client built: ${client.files.length} files, ${(sum("size") / 1024).toFixed(0)} KB (${(sum("br") / 1024).toFixed(0)} KB as brotli)`);
+}
 
 /** As the session cookie decides `Secure` (src/auth.ts), so HSTS is sent exactly when it is. */
 const isHttps = (req: Request) =>
@@ -115,7 +126,8 @@ const guard =
   <H extends AnyHandler>(fn: H) =>
   async (req: Request, srv: Bun.Server<CollabData>) => {
     const res = await fn(req, srv);
-    return res instanceof Response ? securityHeaders(req, res) : res;
+    // Big JSON answers are compressed here, the one place every API answer passes through.
+    return res instanceof Response ? securityHeaders(req, await compressJson(req, res)) : res;
   };
 /** Every route of a route table with the security headers added. */
 function guarded<T extends Record<string, unknown>>(table: T): T {
@@ -132,7 +144,6 @@ function guarded<T extends Record<string, unknown>>(table: T): T {
 const HELP_IMAGES = join(import.meta.dir, "..", "docs", "help", "images");
 const MERMAID_JS = join(dirname(Bun.resolveSync("mermaid/package.json", import.meta.dir)), "dist", "mermaid.min.js");
 
-let shellCache: Promise<{ body: ArrayBuffer; type: string }> | null = null;
 async function appShell(req: Request, srv: Bun.Server<CollabData>): Promise<Response> {
   const load = async () => {
     const r = await fetch(`http://127.0.0.1:${srv.port}${SHELL_PATH}`);
@@ -141,7 +152,7 @@ async function appShell(req: Request, srv: Bun.Server<CollabData>): Promise<Resp
   };
   let shell;
   try {
-    shell = await (development ? load() : (shellCache ??= load().catch((e) => ((shellCache = null), Promise.reject(e)))));
+    shell = client ? client.shell : await load();
   } catch (e) {
     console.error("serving the app page failed:", e);
     return securityHeaders(req, new Response("The app is starting; try again in a moment.", { status: 503, headers: { "Retry-After": "2" } }));
@@ -158,8 +169,11 @@ const server = Bun.serve<CollabData>({
   maxRequestBodySize: settings.maxImportBytes + 1024 * 1024,
   development,
   routes: {
-    [SHELL_PATH]: index, // served to the world only through "/*" below, with its headers
+    // Development only: served to the world only through "/*" below, with its headers.
+    ...(development ? { [SHELL_PATH]: index } : {}),
     ...guarded({
+      // The built client's files (production): hashed names, so cached for a year.
+      ...(client ? { [`${ASSET_PREFIX}:name`]: (req: Bun.BunRequest<"/assets/:name">) => client.serve(req, req.params.name) } : {}),
       "/manifest.webmanifest": () => new Response(Bun.file(new URL("../web/manifest.webmanifest", import.meta.url)), { headers: { "Content-Type": "application/manifest+json" } }),
       "/icon.svg": () => new Response(Bun.file(new URL("../web/icon.svg", import.meta.url)), { headers: { "Content-Type": "image/svg+xml" } }),
       "/apple-touch-icon.png": () => new Response(Bun.file(new URL("../web/apple-touch-icon.png", import.meta.url)), { headers: { "Content-Type": "image/png" } }),

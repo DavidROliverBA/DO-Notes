@@ -51,7 +51,8 @@ export function Modal({
     const before = opener.current;
     // Let children autofocus first (a prompt's input); otherwise focus the dialog itself.
     requestAnimationFrame(() => {
-      if (box.current && !box.current.contains(document.activeElement)) box.current.focus();
+      // If focus is elsewhere by now (whatever opened this took it back), a prompt's box gets it, not the dialog's frame.
+      if (box.current && !box.current.contains(document.activeElement)) (box.current.querySelector<HTMLElement>("[data-dialog-input]") ?? box.current).focus();
     });
     const on = (e: KeyboardEvent) => {
       if (stack[stack.length - 1] !== id) return;

@@ -93,6 +93,25 @@ private struct PageCommands: Commands {
                 .disabled(page == nil)
             Divider()
         }
+        CommandGroup(after: .newItem) {
+            Divider()
+            Button("Open Folders on This Mac") { page?.showFolders() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(page == nil || page?.showingFolders == true || LocalFolders.page == nil)
+            Button("Open Your Library") { page?.showLibrary() }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(page?.showingFolders != true)
+        }
+        // The Mac's own Help has no help book to show ("Help isn't available"): the page's help instead.
+        CommandGroup(replacing: .help) {
+            Button("DO Notes Help") { page?.help() }
+                .keyboardShortcut("?")
+                .disabled(page == nil)
+            Button("Keyboard Shortcuts") { page?.help("shortcuts") }
+                .disabled(page == nil)
+            Button(page?.showingFolders == true ? "Folders on This Mac" : "The Mac App") { page?.help(page?.showingFolders == true ? "standalone" : "mac-app") }
+                .disabled(page == nil)
+        }
         CommandMenu("Go") {
             Button("Back") { page?.goBack() }
                 .keyboardShortcut("[")

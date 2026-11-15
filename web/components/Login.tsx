@@ -4,6 +4,7 @@
 // two-step sign-in on (F40), a right password asks next for the code app's code (or a recovery
 // code).
 
+import { deviceName, hasLocalFolders, openLocalFolders } from "../lib/iphoneApp";
 import { useEffect, useState } from "react";
 import { api, type Session } from "../lib/api";
 import { passkeysSupported, prepareSignIn, signInWithPasskey, stopWaiting } from "../lib/passkeys";
@@ -162,6 +163,11 @@ export function Login({ session, onDone }: { session: Session; onDone: () => voi
           </button>
         )}
         {!session.allowSignup && mode === "login" && <p className="muted small">Accounts are invite-only — ask an admin.</p>}
+        {hasLocalFolders() && (
+          <button type="button" className="link" onClick={openLocalFolders}>
+            Open folders on this {deviceName()} instead
+          </button>
+        )}
       </form>
     </div>
   );

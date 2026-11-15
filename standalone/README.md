@@ -30,6 +30,15 @@ bun run test:standalone   # builds it and drives it in Chrome
 - Help (the ? beside the folder's name): the help pages that apply to the standalone file, with
   their pictures inside the file.
 
+## Keeping up with the folder
+
+`vault.refresh` lists an open folder again and takes in what something else did: notes added,
+removed, moved, or changed (an open editor takes the difference; changes on both sides are merged
+with `src/merge3.ts`, and a clash keeps the text here and writes the file's beside it). A browser
+runs it when the window comes back to the front, and from `FileSystemObserver` where there is
+one. The Mac and iPhone apps carry this file inside them and are its file system
+(`nativeFolders.ts`, `ios/Local/LocalFolders.swift`): they watch the folder and say when.
+
 ## Browsers
 
 - **Chrome and Edge** open a real folder (the File System Access API) and write each change back

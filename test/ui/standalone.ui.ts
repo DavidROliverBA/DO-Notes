@@ -289,6 +289,13 @@ describe("standalone, with a folder", () => {
     await page.waitForFunction(() => !document.querySelector(".help"));
   });
 
+  test("the Mac app's Help menu opens the help here too", async () => {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("cp-help", { detail: "standalone" })));
+    await page.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "The standalone file");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector(".help"));
+  });
+
   test("⌘O opens a note by name", async () => {
     await page.keyboard.down(MOD);
     await page.keyboard.press("o");
@@ -549,4 +556,138 @@ describe("standalone, with a large folder", () => {
     expect(times[7]!).toBeLessThan(100);
     await p.close();
   }, 60000);
+});
+
+describe("standalone, keeping up with the folder", () => {
+  test("a file added, changed or removed by something else shows without opening the folder again", async () => {
+    const p = await browser.newPage();
+    await p.setViewport({ width: 1280, height: 800 });
+    await p.goto(`http://localhost:${PORT}/`);
+    await p.waitForSelector(".login-card");
+    await freshFolder(p);
+    await clickText(p, ".login-card button", "Open a folder");
+    await p.waitForSelector(".sidebar .tree-row.note");
+    await clickText(p, ".tree-row.note", "Chores");
+    await p.waitForFunction(() => document.querySelector(".note-title")?.textContent === "Chores");
+    const write = (path: string, text: string | null) =>
+      p.evaluate(
+        async (path, text) => {
+          const parts = path.split("/");
+          let d = await navigator.storage.getDirectory();
+          for (const part of parts.slice(0, -1)) d = await d.getDirectoryHandle(part, { create: true });
+          if (text === null) return d.removeEntry(parts.at(-1)!);
+          const w = await (await d.getFileHandle(parts.at(-1)!, { create: true })).createWritable();
+          await w.write(text);
+          await w.close();
+        },
+        path,
+        text,
+      );
+    const rows = () => p.$$eval(".tree-row.note", (r) => r.map((x) => x.textContent?.trim()));
+    // Another app adds a note, changes the open one and removes a third; the window comes back.
+    await Bun.sleep(20);
+    await write("Arrived.md", "# Arrived\n\nFrom elsewhere. #fresh\n");
+    await write("Chores.md", "# Chores\n\n- [ ] water the beans 📅 2026-11-01\n- [ ] feed the cat\n");
+    await write("Log.md", null);
+    await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await until(async () => (await rows()).includes("Arrived"));
+    expect(await rows()).not.toContain("Log");
+    // The open note shows the new line, in the same editor.
+    await p.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("feed the cat"));
+    // A note moved to another folder is the same note, not one removed and one added.
+    await clickText(p, ".tree-row.note", "Arrived");
+    await p.waitForFunction(() => document.querySelector(".note-title")?.textContent === "Arrived");
+    await write("Arrived.md", null);
+    await write("Projects/Arrived.md", "# Arrived\n\nFrom elsewhere. #fresh\n");
+    await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await p.waitForFunction(() => document.querySelector(".note-path, .breadcrumb, .note-header")?.textContent?.includes("Projects"));
+    expect(await p.$eval(".note-title", (e) => e.textContent)).toBe("Arrived");
+    // Typing here while the file changes elsewhere: different lines, so both are kept.
+    await clickText(p, ".tree-row.note", "Chores");
+    await p.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("feed the cat"));
+    await p.click(".cm-content");
+    await p.keyboard.down(MOD);
+    await p.keyboard.press("End");
+    await p.keyboard.up(MOD);
+    await p.keyboard.type("\n- [ ] typed here");
+    await write("Chores.md", "# Chores for the week\n\n- [ ] water the beans 📅 2026-11-01\n- [ ] feed the cat\n");
+    await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await until(async () => {
+      const t = await readFile(p, "Chores.md");
+      return t.includes("Chores for the week") && t.includes("typed here");
+    });
+    await p.close();
+  });
+
+  test("in the app: a folder on the device opens through the app, saves through it, and follows it", async () => {
+    const p = await browser.newPage();
+    await p.setViewport({ width: 390, height: 780, isMobile: true, hasTouch: true });
+    // The app's side of standalone/nativeFolders.ts, with a folder kept in the page.
+    await p.evaluateOnNewDocument(() => {
+      const files = new Map<string, { text: string; modified: number }>([
+        ["Inbox.md", { text: "# Inbox\n\nOne thing.\n", modified: 1000 }],
+        ["People/Sam.md", { text: "# Sam\n\nSee [[Inbox]].\n", modified: 1000 }],
+        [".obsidian/app.json", { text: "{}", modified: 1000 }],
+      ]);
+      let clock = 2000;
+      const calls: string[] = [];
+      const w = window as any;
+      w.fake = {
+        files,
+        calls,
+        put: (path: string, text: string | null) => {
+          if (text === null) files.delete(path);
+          else files.set(path, { text, modified: ++clock });
+          window.dispatchEvent(new CustomEvent("cp-folder-changed", { detail: "f1" }));
+        },
+      };
+      w.webkit = {
+        messageHandlers: {
+          cpFolders: {
+            postMessage: async (m: any) => {
+              calls.push(m.op);
+              if (m.op === "list") return localStorage.getItem("fake-picked") ? [{ id: "f1", name: "Notes" }] : [];
+              if (m.op === "pick") return localStorage.setItem("fake-picked", "1"), { id: "f1", name: "Notes" };
+              if (m.op === "tree") return [...files].filter(([path]) => !path.startsWith(".")).map(([path, f]) => ({ path, modified: f.modified, size: f.text.length }));
+              if (m.op === "read") {
+                const f = files.get(m.path);
+                if (!f) throw "No such file";
+                return { text: f.text, modified: f.modified };
+              }
+              if (m.op === "write") {
+                files.set(m.path, { text: m.text ?? "", modified: ++clock });
+                return { modified: clock };
+              }
+              if (m.op === "remove") return void files.delete(m.path);
+              return null;
+            },
+          },
+        },
+      };
+    });
+    await p.goto(`http://localhost:${PORT}/`);
+    await p.waitForSelector(".login-card");
+    expect(await p.$eval(".login-card", (e) => e.textContent)).toContain("Back to your library");
+    await clickText(p, ".login-card button", "Open a folder");
+    await p.waitForSelector(".note-title");
+    expect(await p.evaluate(() => (window as any).fake.calls.includes("watch"))).toBe(true);
+    // Typing goes to the file through the app.
+    await p.waitForFunction(() => document.querySelector(".note-title")?.textContent === "Sam" || document.querySelector(".note-title")?.textContent === "Inbox");
+    const title = await p.$eval(".note-title", (e) => e.textContent);
+    const path = title === "Sam" ? "People/Sam.md" : "Inbox.md";
+    await p.tap(".cm-content");
+    await p.keyboard.type("Typed. ");
+    await until(() => p.evaluate((path) => (window as any).fake.files.get(path).text.includes("Typed. "), path));
+    // The app says the folder changed: the new note is in the list, the open one takes the change.
+    await p.evaluate(() => (window as any).fake.put("Fresh.md", "# Fresh\n"));
+    await p.evaluate((path) => (window as any).fake.put(path, (window as any).fake.files.get(path).text + "\nAppended elsewhere.\n"), path);
+    await p.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("Appended elsewhere."));
+    await p.evaluate(() => document.querySelector<HTMLElement>(".note-header .icon-btn")?.click());
+    await until(async () => (await p.$$eval(".tree-row.note", (r) => r.map((x) => x.textContent?.trim()))).includes("Fresh"));
+    // Started again, the folder opens by itself.
+    await p.reload();
+    await p.waitForSelector(".note-title");
+    expect(await p.evaluate(() => (window as any).fake.calls.includes("pick"))).toBe(false);
+    await p.close();
+  });
 });

@@ -11,6 +11,8 @@ OUT="${OUT:-$HOME/Library/Caches/DONotes-testflight}"
 if [ "$1" = mac ]; then SCHEME=CommonplaceMac; DEST='generic/platform=macOS'; NAME=DONotesMac; else SCHEME=Commonplace; DEST='generic/platform=iOS'; NAME=DONotes; fi
 mkdir -p "$OUT"
 rm -rf "$OUT/$NAME.xcarchive" "$OUT/$NAME-export"
+# The standalone client goes inside the app, for folders on the device (Local/LocalFolders.swift).
+(cd .. && bun standalone/build.ts)
 xcodegen -q
 xcodebuild -project Commonplace.xcodeproj -scheme "$SCHEME" -configuration Release -destination "$DEST" \
   -archivePath "$OUT/$NAME.xcarchive" -allowProvisioningUpdates archive

@@ -15,6 +15,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private let keeper = TokenKeeper()
     private var downloads: [WKDownload: URL] = [:]
     private var pending: URL?
+    /// Folders on this iPhone (Local/LocalFolders.swift): the other thing the app shows.
+    private let folders = LocalFolders()
 
     override func loadView() {
         let config = WKWebViewConfiguration()
@@ -28,6 +30,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         if #available(iOS 18.0, *) { config.writingToolsBehavior = .complete }
         // Apple Intelligence for an assistant (AI/AppleModel.swift, web/lib/appleModel.ts).
         AppleModel.install(in: config)
+        folders.install(in: config)
         // The app keeps the page above the keyboard itself (below), so the web client needn't
         // work the keyboard's height out from the visual viewport (web/main.tsx).
         if Self.nativeKeyboard {
@@ -46,6 +49,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         web.isInspectable = true
         web.accessibilityIdentifier = "commonplace-web"
         webView = web
+        folders.webView = web
+        folders.showLibrary = { [weak self] in self?.showLibrary() }
         // The web view ends where the keyboard begins, and moves with it as it comes and goes:
         // the page is simply shorter while you type, so the bar above the keyboard and the
         // cursor are where the page thinks they are, with nothing for it to measure and no
@@ -111,7 +116,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         super.viewDidLoad()
         webView.hideFormBar()
         webView.scrollView.keyboardDismissMode = .interactive
-        webView.load(URLRequest(url: pending ?? server))
+        // Where it was last: the server's library, or folders on this iPhone.
+        if pending == nil, UserDefaults.standard.bool(forKey: LocalFolders.startKey), LocalFolders.page != nil { showFolders() } else { webView.load(URLRequest(url: pending ?? server)) }
         pending = nil
         NotificationCenter.default.addObserver(self, selector: #selector(cameBack), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -128,8 +134,33 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         keeper.check(webView.configuration.websiteDataStore.httpCookieStore, force: true)
     }
 
+    /// Folders on this iPhone: the standalone client from the app's bundle, with the app as its
+    /// file system. It starts here next time, until the library is chosen again.
+    func showFolders() {
+        guard let page = LocalFolders.page else { return }
+        UserDefaults.standard.set(true, forKey: LocalFolders.startKey)
+        guard webView != nil, !LocalFolders.isPage(webView.url) else { return }
+        webView.loadFileURL(page, allowingReadAccessTo: page)
+    }
+
+    /// The server's library.
+    func showLibrary() {
+        UserDefaults.standard.set(false, forKey: LocalFolders.startKey)
+        folders.stopWatching()
+        if webView != nil { webView.load(URLRequest(url: server)) }
+    }
+
     /// A deep link (commonplace://open/<path>) or a universal link to one of the server's pages.
     func open(_ url: URL) {
+        // commonplace://folders: folders on this iPhone; commonplace://library: back to the server's.
+        if url.scheme == "commonplace", url.host == "folders" {
+            if webView == nil { UserDefaults.standard.set(true, forKey: LocalFolders.startKey) } else { showFolders() }
+            return
+        }
+        if url.scheme == "commonplace", url.host == "library" {
+            if webView == nil { UserDefaults.standard.set(false, forKey: LocalFolders.startKey) } else { showLibrary() }
+            return
+        }
         // commonplace://capture: the widget's quick capture (F36), a sheet over the page.
         if url.scheme == "commonplace", url.host == "capture" {
             presentCapture()
@@ -153,6 +184,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
             target = url
         }
         guard let target else { return }
+        // A link to one of the server's pages leaves the folders for it.
+        folders.stopWatching()
         if webView == nil { pending = target } else { webView.load(URLRequest(url: target)) }
     }
 
@@ -167,6 +200,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private func isOurs(_ url: URL?) -> Bool {
         guard let url else { return false }
         if url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" { return true }
+        if LocalFolders.isPage(url) { return true }
         return url.host == server.host && url.port == server.port
     }
 
@@ -175,6 +209,11 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         if action.shouldPerformDownload { return (.download, preferences) }
         guard let url = action.request.url else { return (.cancel, preferences) }
+        // The page's own links to the app (commonplace://folders, …/library) stay in the app.
+        if url.scheme == "commonplace", action.targetFrame?.isMainFrame != false {
+            open(url)
+            return (.cancel, preferences)
+        }
         // Frames (dataviewjs's sandbox, embeds) load what they load; only the page itself is steered.
         if action.targetFrame?.isMainFrame == false { return (.allow, preferences) }
         if isOurs(url) { return (.allow, preferences) }

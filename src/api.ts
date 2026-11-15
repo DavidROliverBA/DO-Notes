@@ -3,6 +3,7 @@
 // right status. `id()` parses the numeric ids in the URL. Vault routes start with
 // `vaultCtx(ctx, role)`: any write needs at least "editor", and a non-member gets 404, never 403.
 
+import * as assistantSetup from "./assistantSetup";
 import { remindersFor, setReminderSettings } from "./reminders";
 import * as panel from "./outsidePanel";
 import * as shareLink from "./shareLink";
@@ -690,6 +691,15 @@ export const apiRoutes = {
       const { vaultId } = await vaultCtx(ctx, "owner");
       kick({ vaultId }, "collection deleted");
       await vaults.deleteVault(vaultId);
+    }),
+  },
+  // The collection's setup for the assistant (src/assistantSetup.ts): members see it, owners set it.
+  "/api/vaults/:v/assistant": {
+    GET: route(async (ctx) => assistantSetup.status((await vaultCtx(ctx, "viewer")).vaultId)),
+    PUT: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "owner");
+      await assistantSetup.set(vaultId, user.id, await body(ctx.req, assistantSetup.SetupInput));
+      return assistantSetup.status(vaultId);
     }),
   },
   "/api/vaults/:v/members": {

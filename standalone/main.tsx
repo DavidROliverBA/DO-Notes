@@ -10,7 +10,9 @@ import { App } from "./App";
 // Opened from disk, the page can't put the app's paths in the address bar: they're kept in memory.
 keepInMemory();
 
-const vv = window.visualViewport;
+// In the iPhone app the web view itself ends at the keyboard, and the app sets the height for the
+// system's text size (ios/App/WebViewController.swift): nothing to measure here.
+const vv = (window as any).cpNativeKeyboard ? null : window.visualViewport;
 if (vv) {
   const fit = () => document.documentElement.style.setProperty("--vvh", `${vv.height}px`);
   vv.addEventListener("resize", fit);

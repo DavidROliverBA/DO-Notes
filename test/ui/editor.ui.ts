@@ -239,6 +239,8 @@ describe("live preview", () => {
 
   test("ticking a checkbox edits the markdown", async () => {
     const p = await openNote(id);
+    // The checkboxes are drawn once the parser has reached them, a moment after the text shows.
+    await p.waitForFunction(() => document.querySelectorAll(".cm-lp-task").length >= 2);
     const boxes = await p.$$(".cm-lp-task");
     await boxes[1]!.click();
     await until(async () => (await api(`/vaults/${vaultId}/notes/${id}`)).content.includes("- [x] Tiles"));
@@ -260,6 +262,9 @@ describe("live preview", () => {
   test("frontmatter is a properties table and tables render; the table's Markdown button reveals the source", async () => {
     const t = await note("Budget.md", "---\ntags: [home]\nstatus: open\n---\n# Budget\n\n| Item | Cost |\n|---|---:|\n| Units | **£7,500** |\n\nAfter");
     const p = await openNote(t.id);
+    // The properties and the table are drawn once the parser has reached them.
+    await p.waitForSelector('.prop-row[data-key="status"] .prop-input');
+    await p.waitForSelector(".cm-lp-table td:last-child strong");
     expect(await p.$eval('.prop-row[data-key="status"] .prop-input', (e) => (e as HTMLInputElement).value)).toBe("open");
     expect(await p.$$eval(".cm-lp-table table", (t) => t.length)).toBe(1);
     expect(await p.$eval(".cm-lp-table td:last-child strong", (e) => e.textContent)).toBe("£7,500");
@@ -1358,9 +1363,10 @@ describe("commands: the / menu and ⌘K", () => {
         return (el.closest("[spellcheck]") as HTMLElement).getAttribute("spellcheck");
       }, text);
     expect(await checked("Some prose with ")).toBe("true");
-    expect(await checked("const x = 1;")).toBe("false");
-    expect(await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".cm-line")].filter((l) => l.textContent?.includes("status")).every((l) => l.closest("[spellcheck]")!.getAttribute("spellcheck") === "false"))).toBe(true);
-    expect(await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".cm-line [spellcheck='false']")].some((e) => e.textContent?.includes("example.com")))).toBe(true);
+    // Code, properties and links are marked once the parser has reached them, a moment after the text shows.
+    await until(async () => (await checked("const x = 1;")) === "false");
+    await until(() => p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".cm-line")].filter((l) => l.textContent?.includes("status")).every((l) => l.closest("[spellcheck]")!.getAttribute("spellcheck") === "false")));
+    await until(() => p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".cm-line [spellcheck='false']")].some((e) => e.textContent?.includes("example.com"))));
     await p.keyboard.down(MOD);
     await p.keyboard.press("k");
     await p.keyboard.up(MOD);
@@ -1738,6 +1744,18 @@ describe("help", () => {
     await p.close();
   });
 
+  test("the Mac app's Help menu opens a page by name, and the first page for a name it doesn't know", async () => {
+    const p = await open(`/v/${vaultId}`);
+    await p.waitForSelector(".tree-row");
+    await p.evaluate(() => window.dispatchEvent(new CustomEvent("cp-help", { detail: "shortcuts" })));
+    await p.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "Keyboard shortcuts");
+    await p.evaluate(() => window.dispatchEvent(new CustomEvent("cp-help", { detail: "mac-app" })));
+    await p.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "The Mac app");
+    await p.evaluate(() => window.dispatchEvent(new CustomEvent("cp-help", { detail: "nothing-here" })));
+    await p.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "Help");
+    await p.close();
+  });
+
   test("on a phone the topics come first, and a page opens in their place with a way back", async () => {
     const p = await openNote((await note("Help on a phone.md", "# Help on a phone\n")).id, true);
     await p.click('button[aria-label="Files"]');
@@ -2103,6 +2121,40 @@ describe("Settings (F17)", () => {
     await p.close();
   });
 
+  test("AI assistant: an owner switches on instructions, memory, skills and whole folders; the notes are made and open from there", async () => {
+    const v = (await api("/vaults", { name: "Book" })).id;
+    await api(`/vaults/${v}/notes`, { path: "Book/Chapter 1.md", content: "# Chapter 1\n\nIt began in Leeds.\n" });
+    const p = await open(`/v/${v}`);
+    await p.waitForSelector(".tree-row");
+    await p.click('button[aria-label="Settings"]');
+    await p.waitForSelector(".assistant-setup");
+    const ticks = () => p.$$eval(".assistant-setup input[type=checkbox]", (c) => c.map((x) => (x as HTMLInputElement).checked));
+    expect(await ticks()).toEqual([false, false, false, false]);
+    expect(await p.$(".assistant-setup-where")).toBeNull();
+    for (let i = 0; i < 4; i++) {
+      await p.evaluate((n) => document.querySelectorAll<HTMLInputElement>(".assistant-setup input[type=checkbox]")[n]!.click(), i);
+      await p.waitForFunction((n) => document.querySelectorAll<HTMLInputElement>(".assistant-setup input[type=checkbox]")[n]!.checked && !document.querySelectorAll<HTMLInputElement>(".assistant-setup input[type=checkbox]")[n]!.disabled, {}, i);
+    }
+    expect(await p.$$eval(".assistant-setup-where input", (i) => i.map((x) => (x as HTMLInputElement).value))).toEqual(["Assistant/Instructions.md", "Assistant/Memory.md", "Assistant/Skills"]);
+    const said = await p.$eval(".assistant-setup", (e) => e.textContent ?? "");
+    expect(said).toContain("1 skill: Proofread.");
+    expect(said).toContain("0 lines so far");
+    expect(said).toContain("This collection is 4 notes, under 1,000 tokens: one read to take in all of it.");
+    if (process.env.REVIEW_SHOTS) await (await p.$(".assistant-setup"))!.screenshot({ path: `${process.env.REVIEW_SHOTS}/assistant-setup.png` });
+    // Another note for the instructions: typed, then used.
+    await p.focus('.assistant-setup input[aria-label="The instructions note"]');
+    await p.evaluate(() => (document.activeElement as HTMLInputElement).select());
+    await p.keyboard.type("About this book");
+    const press = (label: string) => p.evaluate((l) => [...document.querySelectorAll<HTMLButtonElement>(".assistant-setup button")].find((b) => b.textContent === l)!.click(), label);
+    await press("Use this note");
+    await p.waitForFunction(() => document.querySelector<HTMLInputElement>('.assistant-setup input[aria-label="The instructions note"]')?.value === "About this book.md");
+    expect((await api(`/vaults/${v}/assistant`)).setup.instructions).toBe("About this book.md");
+    // Open goes to the note and closes Settings.
+    await press("Open");
+    await p.waitForFunction(() => !document.querySelector(".modal") && document.querySelector(".cm-content")?.textContent?.includes("Assistant instructions"));
+    await p.close();
+  });
+
   test("AI-XF (F9): a new note gets an id; Export as AI-XF bundle asks once before giving the rest ids", async () => {
     const xv = (await api("/vaults", { name: "Bundle test" })).id;
     await api(`/vaults/${xv}/notes`, { path: "Older", content: "# Older\n" }); // made before ids were on: none
@@ -2151,6 +2203,8 @@ describe("Settings (F17)", () => {
     await p.waitForSelector(".tree-row");
     await p.click('button[aria-label="Settings"]');
     await p.waitForSelector(".setup-facts");
+    // The button comes once the server has said it keeps folders (GET /folders), after the facts.
+    await p.waitForFunction(() => [...document.querySelectorAll(".setup button")].some((b) => b.textContent === "Keep in a folder on this Mac…"));
     await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".setup button")].find((b) => b.textContent === "Keep in a folder on this Mac…")!.click());
     await p.waitForSelector(".choose-list li");
     await p.keyboard.press("Enter"); // New folder…
@@ -2223,12 +2277,16 @@ describe("Settings (F17)", () => {
     const panelWas = await p.evaluate(() => ({ "cp:right": localStorage.getItem("cp:right"), "cp:rightTab": localStorage.getItem("cp:rightTab") }));
     try {
       await p.waitForFunction((n) => location.pathname.endsWith(`/n/${n}`), {}, id);
-      await p.waitForSelector(".cm-content");
-      expect(await p.$eval(".cm-content", (e) => e.textContent)).toContain("Due in March");
+      // The editor is there before the note's text is in it.
+      await p.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("Due in March"));
       // Nothing by that name: said so, and the collection opens.
       await p.goto(`${BASE}/find?q=${encodeURIComponent("no such note anywhere")}`);
       await p.waitForFunction(() => [...document.querySelectorAll(".toast")].some((t) => t.textContent?.includes("No note called")));
-      await p.waitForFunction(() => /^\/v\/\d+$/.test(location.pathname));
+      // This wait has timed out on CI now and then, never here: if it does again, say where the page was.
+      await p.waitForFunction(() => /^\/v\/\d+$/.test(location.pathname)).catch(async (e) => {
+        const at = await p.evaluate(() => ({ path: location.pathname + location.search, last: localStorage.getItem("cp:vault"), signedOut: !!document.querySelector(".login-card"), app: document.querySelector(".app")?.className ?? null, shown: document.visibilityState })).catch((x) => `page didn't answer: ${x}`);
+        throw new Error(`after a find with no match the page didn't go to its collection: ${JSON.stringify(at)}`, { cause: e });
+      });
       // Ask: the side panel opens on the assistant with the question.
       await p.goto(`${BASE}/ask?q=${encodeURIComponent("When is the zephyr due?")}`);
       await p.waitForFunction(() => /^\/v\/\d+$/.test(location.pathname));

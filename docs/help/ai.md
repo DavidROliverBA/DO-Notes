@@ -47,6 +47,19 @@ Changes to the open note happen straight away, and stay in its version history. 
 
 ![The AI side panel with a proposed new page to apply or discard](images/ai-panel.webp)
 
+## Instructions, memory and skills for a collection
+
+A collection can give your assistants more to go on, kept as ordinary notes in it. An owner switches each on in Settings → **This collection** → **AI assistant**:
+
+- **Instructions:** one note the assistant reads at the start of every conversation in the collection, and follows. Say what the collection is, how you like things written, and what to do or never do. It starts as *Assistant/Instructions*.
+- **Memory:** one note the assistant adds a dated line to when you tell it something worth keeping ("remember that the narrator is called Edith"), and reads at the start of every conversation. Change or delete lines in the note itself. It starts as *Assistant/Memory*.
+- **Skills:** a folder (*Assistant/Skills* to start) where each note is a job done your way: its title is the skill's name, and a `description` property, or its first line, says when to use it. The assistant loads one when what you ask matches it, or when you name it ("use Proofread on chapter 3"). A *Proofread* skill is made as an example.
+- **Read whole folders:** lets the assistant read every note in a folder, or the whole collection, in one go and in order, so it can answer about a whole book. Settings shows how big the collection is. A long read counts towards the assistant's daily limit each time, so ask for one folder where that's enough.
+
+Switching one on makes its note if it isn't there, and **Open** goes to it. You can point each at another note or folder. Switching one off deletes nothing.
+
+Everyone's assistants in the collection use the same notes, so anyone who can edit them can change what the assistants do there. The assistant itself can't change its instructions, its memory note or a skill without asking you first, and once a conversation has read from the web, a connection or another collection, it asks before remembering anything too. Apple Intelligence doesn't use any of this: the model on the device is too small.
+
 ## The web
 
 An assistant can also search the web and read pages, if you switch it on in two places:

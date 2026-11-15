@@ -5,6 +5,7 @@
 // (web/lib/useTreeDrag.tsx). Which folders are open, the sort and the Types fold are remembered on
 // this device (localStorage); the tab and search query live in App.
 
+import { deviceName, hasLocalFolders, openLocalFolders } from "../lib/iphoneApp";
 import { exportAixf } from "../lib/aixf";
 import { emojiIcon } from "../lib/look";
 import { ThemeButton } from "./ThemeButton";
@@ -523,6 +524,7 @@ export function Sidebar(p: Props) {
           value={p.vault.id}
           onChange={(e) => {
             if (e.target.value === "github") return p.onNewGitVault();
+            if (e.target.value === "folders") return openLocalFolders();
             if (e.target.value === "new") {
               void promptDialog({ title: "New collection", message: "A collection is a separate set of notes with its own members.", label: "Name", action: "Create collection" }).then((name) => {
                 if (name)
@@ -553,6 +555,7 @@ export function Sidebar(p: Props) {
           )}
           <option value="new">+ New collection…</option>
           <option value="github">+ New collection from GitHub…</option>
+          {hasLocalFolders() && <option value="folders">Folders on this {deviceName()}…</option>}
         </select>
         <button className="icon-btn" onClick={() => openSettings("vault")} title="Settings: this collection, members, import & export" aria-label="Settings">
           <Icon name="settings" />

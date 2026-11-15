@@ -19,6 +19,10 @@ Download it from the project's releases on GitHub.
 | **Chrome** and **Edge** | They open the real folder and save each change to its file half a second after you stop typing. The start screen lists the folders you've opened before, to **Reopen** in one click (× takes one off the list; its files are left alone). |
 | **Safari** and **Firefox** | They can't write to a folder, so the folder (or some files) is read into the tab. **Download changes** saves the changed notes as a zip to unzip over the folder. Closing the tab with changes not downloaded asks first. |
 
+## Keeping up with the folder
+
+A folder open in Chrome or Edge is looked at again whenever the window comes back to the front (and, in recent versions, as files change): notes added, changed, moved or removed by another program show without opening the folder again. The DO Notes apps for the Mac and iPhone open folders the same way and follow them all the time.
+
 ## Several folders at once
 
 Each folder you open is a collection. The menu at the top of the file panel lists the open ones: choose one to move to it, **Open another folder…** to add one, or **Close** to put one away (in Safari and Firefox, closing a folder with changes not downloaded asks first). Each folder keeps its own place, bookmarks and saved searches, and a link always finds its note in the folder it's written in.

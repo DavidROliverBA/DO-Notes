@@ -8,6 +8,8 @@ cd "$(dirname "$0")"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 OUT="${OUT:-$HOME/Library/Caches/DONotes-mac}"
 rm -rf "$OUT" && mkdir -p "$OUT"
+# The standalone client goes inside the app, for folders on the device (Local/LocalFolders.swift).
+(cd .. && bun standalone/build.ts)
 xcodegen -q
 xcodebuild -project Commonplace.xcodeproj -scheme CommonplaceMac -configuration Release \
   -destination 'generic/platform=macOS' -archivePath "$OUT/DONotes.xcarchive" -allowProvisioningUpdates \

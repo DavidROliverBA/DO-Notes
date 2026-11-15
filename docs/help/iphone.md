@@ -7,6 +7,18 @@ title: On the iPhone
 
 The **DO Notes** app shows the same DO Notes as the web, full screen, and adds **DO Notes** to every app's share sheet. Install it from the TestFlight invitation, open it and sign in as you do on the web: that's all. Links to your DO Notes open in the app, and links to other sites open in a Safari sheet over it. Exports and downloads offer the share sheet, so you can save them to Files or send them on. The app leaves out the bar Safari puts above the keyboard (the arrows and the tick), so your note has that row; to put the keyboard away, tap **Hide keyboard** at the right end of the bar above it.
 
+## Folders on this iPhone
+
+The app can also open a folder of Markdown notes that lives on the iPhone or in iCloud Drive, with no server involved. In the file panel, open the collection list and choose **Folders on this iPhone…** (the sign-in screen offers it too), then **Open a folder** and pick one in Files. The notes stay where they are, as plain files: nothing is uploaded.
+
+- Typing is saved to the file as you go.
+- A file that another app adds, changes, moves or removes shows within a couple of seconds, without opening the folder again. That includes changes iCloud Drive brings in from your Mac.
+- If a note changes in its file while you're typing in it, both sets of changes are kept when they're on different lines. If they're on the same lines, what you typed stays and the other version is saved beside it as a note named *… (changed elsewhere …)*.
+- The app opens the same folder next time. **Open another folder** adds more; the list at the top of the file panel moves between them.
+- **Back to your library** (on the folders page) returns to your collections on the server.
+
+What works there is what [the standalone file](standalone.md) has: the editor, links, search, tags, tasks, the graph, templates and today's note. Sharing, history, AI and the other things a server does are in your library only.
+
 ## Or add it to the home screen
 
 Without the app, open DO Notes in Safari, then **Share** → **Add to Home Screen**. It opens full screen, like an app.

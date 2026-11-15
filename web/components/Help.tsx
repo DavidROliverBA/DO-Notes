@@ -24,7 +24,8 @@ function Help({ initial }: { initial: string }) {
   const tour = helpTour;
   // On a phone, opening the help at its start shows the list of topics.
   const [page, setPage] = useState<string | null>(narrow && initial === "index" ? null : initial);
-  useEffect(() => void (initial !== "index" && setPage(initial)), [initial]);
+  // Asked for again while open (the Mac app's Help menu): go to that page, the start included.
+  useEffect(() => setPage(narrow && initial === "index" ? null : initial), [initial]);
   const shown = HELP_PAGES.find((p) => p.id === page) ?? (narrow ? null : HELP_PAGES[0]!);
 
   const body = useRef<HTMLDivElement>(null);

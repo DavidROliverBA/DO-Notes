@@ -4,6 +4,59 @@ What's been finished, newest first, with the date and the release or commit. Wha
 [BACKLOG.md](BACKLOG.md); finished designs are in [design/](design/). Releases on GitHub carry the
 same notes.
 
+- **2026-11-15** — **Dialogs keep the cursor, and steadier tests** (release v0.0.83).
+  - **A dialog that asks for words always has the cursor in its box** (`web/ui/overlays.tsx`,
+    `web/ui/Modal.tsx`). It selected the text without focusing it, which Safari (so the Mac and
+    iPhone apps) doesn't treat as focus, and if whatever opened the dialog took focus back, the
+    dialog's frame got it, so typing went nowhere.
+  - **The relationship builder moves on to Add** once the choice is drawn
+    (`web/components/RelationshipBuilder.tsx`): it could try while Add was still disabled.
+  - **Tests that failed now and then** waited for the editor but not for what the parser draws
+    after it (checkboxes, tables, properties, spelling marks, a note opened from Siri's link),
+    or for a button that comes after a request (*Keep in a folder on this Mac…*, which failed
+    every time on a fast Mac). Six browser tests now wait for the thing they use.
+
+- **2026-11-15** — **Instructions, memory and skills for a collection's assistant**
+  (release v0.0.82). Settings → This collection → **AI assistant** gives the in-app assistants
+  four things, each off until an owner switches it on, all kept as notes in the collection
+  (`src/assistantSetup.ts`, `web/components/AssistantSetup.tsx`, `vaults.assistant`):
+  - **Instructions:** a note read at the start of every conversation there, and followed.
+  - **Memory:** a note the assistant adds dated lines to (`remember`) and reads each time.
+  - **Skills:** a folder where each note is a named job; `use_skill` loads one.
+  - **Read whole folders:** `read_folder` returns every note in a folder or the collection, in
+    number order, about 240,000 characters a call, and says where to carry on.
+  - **Kept safe:** every other note is still data. The assistant's own changes to its
+    instructions, memory note or a skill always ask, and `remember` asks once the conversation
+    has read from the web, a connection or another collection. Apple Intelligence has none of it.
+  - Tests: 7 end-to-end, 1 browser.
+
+- **2026-11-14** — **The Mac app's Help menu opens the help** (release v0.0.81; the Mac app needs a
+  new build). It said "Help isn't available for DO Notes", the Mac's own words for an app with no
+  help book. **Help → DO Notes Help** (⌘?), **Keyboard Shortcuts** and **The Mac App** (or
+  **Folders on This Mac**, in folders) now open the page's own help (`ios/Mac/
+  CommonplaceMacApp.swift`, `WebPage.help`; the page listens for `cp-help` in `web/lib/help.ts`).
+  Before sign-in there's no help on the page, so the commands do nothing there. Tests: 2 browser.
+
+- **2026-11-14** — **Folders on the device, kept up to date** (release v0.0.80; the apps need a new
+  build). The Mac and iPhone apps open a folder of Markdown notes directly, on the device or in
+  iCloud Drive, with no server, and a file another app adds, changes, moves or removes shows
+  within a couple of seconds.
+  - **The apps carry the standalone client** and are its file system (`ios/Local/
+    LocalFolders.swift`, `standalone/nativeFolders.ts`): the system's folder picker, bookmarks to
+    open a folder again, coordinated reads and writes (iCloud Drive), and a watcher that tells the
+    page when a folder changed. Only the bundled page is answered, and only inside a picked folder.
+  - **`vault.refresh`** (`standalone/vault.ts`) takes in notes added, removed, moved or changed;
+    an open editor takes the difference and keeps its cursor; changes on both sides merge line by
+    line, and a clash keeps the text here and saves the file's beside it. The standalone file in
+    Chrome and Edge does the same when its window comes back to the front.
+  - **Ways in and back:** *Folders on this iPhone/Mac* in the collection list and on the sign-in
+    screen, File → Open Folders on This Mac (⇧⌘O) and Open Your Library (⇧⌘L), *Back to your
+    library* on the folders page. The app starts where it was last, with the same folders open.
+  - **Fixed on the way:** in the standalone client on a phone, a note's first lines sat under the
+    header (the header's height was never measured there).
+  - Tests: 2 standalone browser (26), and `bun scripts/ios-folders.ts` on the simulator. The Mac
+    app builds; its folder picker and bookmarks haven't been tried by a test.
+
 - **2026-11-14** — **Longview's address is a setting** (`LONGVIEW_MCP_URL`, `src/settings.ts`,
   `src/presets.ts`): the Longview connection no longer has one server's address written into it.
   Set, it's filled in when someone connects Longview; unset, they type it. Connections already

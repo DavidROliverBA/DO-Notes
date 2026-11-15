@@ -132,6 +132,23 @@
   margin: 0 0 8px;
   font-size: var(--text-ui);
 }
+/* Settings → This collection → AI assistant: each choice is a tick with a sentence, then where it's kept. */
+.assistant-setup-item {
+  margin-bottom: 12px;
+}
+.assistant-setup-item .check {
+  display: flex;
+  align-items: flex-start;
+  color: var(--text);
+}
+.assistant-setup-item .check input {
+  margin-top: 3px;
+  flex: 0 0 auto;
+}
+.assistant-setup-where,
+.assistant-setup-item > p {
+  margin: 6px 0 0 24px;
+}
 /* Settings → Connections → Connected services (F33): adding a known service, and Review. */
 .connection-add {
   margin-top: 14px;

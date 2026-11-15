@@ -242,7 +242,8 @@ function DialogView({ pending }: { pending: Pending }) {
   const submit = () => !blocked && settle(pending.id, d.kind === "prompt" ? value : "yes");
 
   useEffect(() => {
-    if (d.kind === "prompt") d.input === "date" ? input.current?.focus() : input.current?.select();
+    // Focus, then select: select() alone doesn't move focus in Safari (so not in the Mac and iPhone apps).
+    if (d.kind === "prompt") (input.current?.focus(), d.input !== "date" && input.current?.select());
     // A destructive choice is never the default: Enter on its own shouldn't delete.
     else (d.danger ? cancelBtn : actionBtn).current?.focus();
   }, []);

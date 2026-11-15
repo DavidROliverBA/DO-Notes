@@ -86,11 +86,16 @@ function Builder({ opts }: { opts: BuilderOpts }) {
   const unknownKind = opts.kind && !phrase ? opts.kind.trim() : undefined;
   /** After a choice, on to the next box that's empty, then to Add. */
   const next = (after: "first" | "kind" | "second") => {
-    requestAnimationFrame(() => {
-      const box = document.querySelector<HTMLElement>(".rel-builder");
-      const want = after === "first" && !phraseRef.current ? "kind" : after !== "second" && !secondRef.current ? "second" : null;
-      (want ? box?.querySelector<HTMLElement>(`[data-combo="${want}"]`) : box?.querySelector<HTMLElement>("[data-dialog-action]"))?.focus();
-    });
+    // Add is disabled until the choice has been drawn, which can be a frame or two later: wait for it.
+    const go = (tries: number) =>
+      requestAnimationFrame(() => {
+        const box = document.querySelector<HTMLElement>(".rel-builder");
+        const want = after === "first" && !phraseRef.current ? "kind" : after !== "second" && !secondRef.current ? "second" : null;
+        const to = want ? box?.querySelector<HTMLElement>(`[data-combo="${want}"]`) : box?.querySelector<HTMLButtonElement>("[data-dialog-action]");
+        if (to && (to as HTMLButtonElement).disabled && tries > 0) return void go(tries - 1);
+        to?.focus();
+      });
+    go(30);
   };
   const phraseRef = useRef(phrase);
   phraseRef.current = phrase;

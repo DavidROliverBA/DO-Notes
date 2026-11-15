@@ -372,6 +372,58 @@ Capacitor decided against, below) and **Tauri** for macOS and Windows.
 inbox, the desktop app runs on macOS, both sign in with revocable device tokens, and neither
 needed a feature the web app doesn't have.
 
+### L9 — Two ways to run DO Notes: Local (never a server) and Library (the server)
+
+**Size** L · **Evidence** David, 2026-11-15; folders on the device (v0.0.80, ARCHITECTURE §7.14)
+already open a folder with no server, but the apps still start at the server's sign-in, and the
+folders view is the smaller standalone client (no AI, history, sharing, Review or reminders)
+
+Make the split plain, in the apps and in the words used for it:
+
+- **Local:** the Mac and iPhone apps on their own. Notes are Markdown files in folders on the
+  device or in iCloud Drive. No account, no sign-in, and no request leaves the device unless the
+  person turns one on (an AI provider with their own key). It must work for good with no server
+  anywhere, not as a fallback for when the server is away.
+- **Library:** the server, reached from the same apps and the web. For what one device can't do:
+  several people in the same collection at once, sharing and publishing, connections and agents
+  (MCP), and more knowledge than a laptop or phone holds (search and AI over all of it).
+
+Steps, each shippable on its own:
+
+1. **Local first run (S).** A fresh install opens on *Open a folder*, with *Sign in to a library*
+   as the other choice; no server address is needed to use the app. A build with no
+   `LIVE_HOST` works.
+2. **Nothing leaves the device, shown and tested (S).** A test that runs Local with the network
+   off and fails on any request; Settings says in a line what is on the device and what, if
+   anything, is sent out.
+3. **Fill the gaps in Local (M to L).** Decide, feature by feature, what Local gets: version
+   history (kept beside the folder or in the app's storage), Trash on delete, tasks and
+   reminders, the journal, Review, saved articles, search over a large folder (an index on the
+   device), and the phone polish the library client has (swipes, the + button).
+4. **AI in Local (M).** Apple Intelligence on the device by default; a provider with the
+   person's own key as an option, called from the app, never through a server.
+5. **Between the two (M).** Copy or move a folder into a library collection and back, keeping
+   links and attachments, so starting Local never locks anyone out of the Library.
+6. **One code base or two (decide first).** Today the Library client and the Local client share
+   components but differ in storage (`web/` and `standalone/`). Decide whether Local stays the
+   web client in a web view over the app's file bridge, or is rewritten. **Rust only for the
+   clients** was weighed on 2026-11-15 and decided against (see *Decided against*):
+   - *For:* one fast, memory-safe core for parsing, indexing, search and merging on every
+     platform; a single binary with no runtime, which suits Local; good libraries (`yrs` reads
+     today's Yjs documents, `tantivy` for search, `notify` for watching folders).
+   - *Against:* it's a full rewrite of the editor, which is the product (CodeMirror live
+     preview has no Rust equal, least of all for touch typing, dictation and VoiceOver on the
+     iPhone); Apple's share sheet, widgets, Siri, Safari extension, passkeys and Apple
+     Intelligence need Swift whatever is chosen, so it can't be Rust only; the Library still
+     needs a browser client, so there would be two clients to keep alike; and it stops
+     features for months for one maintainer.
+   - *Decided:* keep the web client and Swift shells. If a folder outgrows what the page can
+     index, add a small Rust core (index, search, merge) behind the app's bridge, not a rewrite.
+
+**Done when** a new Mac or iPhone with no network can install DO Notes, open a folder and do a
+day's work (write, link, search, tasks, journal) with nothing sent anywhere; the same app signs
+in to a library for shared collections; and help says which is which in one short page.
+
 ---
 
 ## Ideas
@@ -438,6 +490,14 @@ From the brainstorm of 2026-10-11 (sizes rough; each must meet [PRINCIPLES.md](P
 ---
 
 ## Decided against
+
+- **Rust only for the Mac and iPhone clients (L9, 2026-11-15):** the web client and Swift shells
+  stay. A Rust client would mean rewriting the editor, which is the product, where Rust's UI
+  toolkits are weakest (touch typing, dictation, VoiceOver); Apple's share sheet, widgets, Siri,
+  Safari extension, passkeys and Apple Intelligence need Swift anyway; the Library still needs a
+  browser client, so there would be two to keep alike; and speed isn't today's limit. If a
+  folder outgrows what the page can index, add a small Rust core (index, search, merge with
+  `yrs` and `tantivy`) behind the app's bridge.
 
 - **Capacitor for the iPhone app (L8, 2026-10-31):** a native Swift shell instead. The share
   extension is Swift either way, the app is one web view, and Capacitor would add a Node

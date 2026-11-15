@@ -176,7 +176,7 @@ All server code is in `src/`. Most modules are small and own one concern.
 | **Import / export** | `transfer.ts`, `importLinks.ts` | Import a zip or folder of Markdown files, export a vault or a note, and the streamed backup zip. Limits on size and entry counts guard against zip bombs. An imported note's links to files that don't resolve are pointed at the one uploaded file with that name (`importLinks.ts`). |
 | **Capture** | `capture.ts`, `weblinks.ts`, `article.ts`, `summaries.ts`, `recallImport.ts`, `review.ts`, `images.ts`, `imageWorker.ts`, `imageMath.ts` | The iPhone share target. Weblink notes, and link cards for a web address on its own line (F28, `/linkcard`, cached a day in memory), come from an SSRF-guarded fetch, and photos are converted (HEIC to JPEG, shrunk, upright) in a child process. |
 | **Journal** (F24) | `journal.ts`, `web/lib/journal.ts`, `JournalPage.tsx`, `JournalEntry.tsx` | Entries go into a day's daily note under `## Journal` as `### HH:MM`, in the person's home collection. The journal page and On this day read those sections back. Publish strips them (`stripHidden`), and `add_journal_entry` is a write tool with a preview. |
-| **AI** | `ai.ts`, `llm.ts`, `tools.ts`, `mcp.ts`, `oauth.ts`, `assistants.ts`, `prices.ts`, `secrets.ts`, `web.ts`, `connections.ts`, `outside.ts`, `presets.ts`, `mcpClient.ts` | Each tool is defined once in `tools.ts` (the web tools, in-app only, in `web.ts`; connected services' tools, in-app only, from `connections.ts` through `outside.ts`). `mcp.ts` serves the tools to agents over MCP, including the few marked `mcpOnly` (`add_attachment`), which the in-app assistant isn't offered; `oauth.ts` lets apps such as claude.ai sign in to it. `ai.ts` runs them in-process for the in-app assistant. `llm.ts` translates to each provider's format. `assistants.ts` holds sealed keys and daily £ limits. |
+| **AI** | `ai.ts`, `llm.ts`, `tools.ts`, `mcp.ts`, `oauth.ts`, `assistants.ts`, `assistantSetup.ts`, `prices.ts`, `secrets.ts`, `web.ts`, `connections.ts`, `outside.ts`, `presets.ts`, `mcpClient.ts` | Each tool is defined once in `tools.ts` (the web tools, in-app only, in `web.ts`; connected services' tools, in-app only, from `connections.ts` through `outside.ts`). `mcp.ts` serves the tools to agents over MCP, including the few marked `mcpOnly` (`add_attachment`), which the in-app assistant isn't offered; `oauth.ts` lets apps such as claude.ai sign in to it. `ai.ts` runs them in-process for the in-app assistant. `llm.ts` translates to each provider's format. `assistants.ts` holds sealed keys and daily £ limits. |
 | **Folder vaults** | `folderSync.ts`, `syncCore.ts` | On the Mac (F22): keep a vault in step with a folder under `FOLDERS_ROOT`, both ways, with merges and held clashes; file events plus a periodic rescan. `syncCore.ts` holds the file helpers it shares with GitHub vaults. |
 | **GitHub vaults** | `git.ts`, `github.ts`, `merge3.ts`, `gitAuto.ts`, `schedule.ts` | Copy in, track changes, push and open a PR, update from the base with a three-way merge, and cancel; send on a schedule, once idle, or straight to a branch (F19). Uses the REST API only. |
 | **Publishing** | `publish.ts` | Renders a snapshot of the chosen notes to HTML in `site_pages` and `site_files`, then serves `/p/<slug>/` from that snapshot. |
@@ -453,6 +453,20 @@ second token (`connections.send_enc`, sealed), checked to offer `save_url` when 
 the read connection, which still refuses any token that can change Longview; disconnecting
 Longview drops both.
 
+**A collection's own setup** (`assistantSetup.ts`, `vaults.assistant`) is what CLAUDE.md, memory
+and skills are to Claude Code, kept as notes in the collection and switched on by an owner in
+Settings → This collection → AI assistant. The instructions note and the memory note go into the
+system prompt of every conversation there (20,000 characters each); the skills folder is listed by
+name and one-line description, and `use_skill` loads one. `remember` appends a dated line to the
+memory note; `read_folder` returns every note in a folder or the collection in number order, up
+to 240,000 characters a call (it keeps its own limit, not the 40,000 of other tool results), with
+`next` to carry on. These three tools are made per conversation in `ai.ts`, never in `tools.ts`,
+so they aren't offered over MCP. Text in every other note is still data. Because these notes are
+followed, the assistant's own writes to them never apply at once (`guards`), and `remember`
+applies at once only while the conversation has read nothing from the web, a connection or
+another collection. Anyone who can edit the notes can steer the collection's assistants, which
+Settings says. The Apple model gets none of it.
+
 **Apple Intelligence** (provider `apple`) is the one assistant the server never calls. Its model
 runs in the iPhone and Mac apps, holds a few thousand tokens (too few for the tools, about 4,200
 on their own) and is too small to trust with changes, so its turn (`deviceTurn` in `ai.ts`) is
@@ -696,6 +710,48 @@ shared in `ios/Shared/` (`AppConfig`, `TokenStore`, `TokenKeeper`, `Capture`, `S
 - The user agent says `CommonplaceMac/` (and Safari), so the web client treats it as Safari.
 - Tests: `xcodebuild -scheme CommonplaceMac test` (the form and keychain tests the iPhone runs,
   the server choice, and a UI test of the window, menus and Settings).
+
+### 7.14 Folders on the device
+
+Both apps can leave the server's library for **folders on the device**: the standalone client
+(`standalone/`, one HTML file with no server behind it) is built into the app (`bun run
+standalone` before the app's build; `project.yml` takes `standalone/dist/commonplace.html` as a
+resource) and shown from the bundle in the same web view. A web view has no File System Access
+API, so the app is the page's file system (`ios/Local/LocalFolders.swift`, in both targets):
+
+- **One message handler, `cpFolders`**, with a reply to every message: list, pick, forget, tree,
+  read, data, write, remove, watch, unwatch, library. `standalone/nativeFolders.ts` wraps it in
+  handles that look like the browser's (`NativeDir`, `NativeFile`), so `standalone/vault.ts`
+  reads and writes through them unchanged.
+- **Picking and keeping:** the system's picker (`UIDocumentPickerViewController` for a folder,
+  `NSOpenPanel` on the Mac); the right to open the folder again is a bookmark in the app's
+  defaults (security-scoped on the Mac, which needs `files.bookmarks.app-scope`). The page
+  remembers which folders were open and opens them again at the next start.
+- **Reading and writing** are off the main thread and coordinated (`NSFileCoordinator`), so
+  iCloud Drive and other file providers see them and fetch a file that isn't on the device yet.
+  Notes iCloud hasn't brought down (`.name.md.icloud`) are asked for when the folder is listed.
+- **Keeping up:** `FolderWatcher` looks at each file's name, time and size every second or two
+  (less often for a big folder, so the looking stays under about a tenth of the time) and tells
+  the page (`cp-folder-changed`) when anything differs, the page's own writes aside.
+  `vault.refresh` then lists the folder again and takes in what changed: new notes, removed
+  ones, a moved one (the same text under a new name keeps its place on screen), and changed
+  text, which goes into an open editor as a difference, so the cursor stays. A note changed
+  both here and in its file is merged line by line (`src/merge3.ts`); if the same lines
+  changed, the text here stays and the file's is written beside it as `… (changed elsewhere
+  …).md`. In a browser the same refresh runs when the window comes back to the front, and as
+  it happens where the browser has `FileSystemObserver`.
+- **Safety:** the handler answers only the bundled page's main frame (a `file:` origin and the
+  bundle's own page in the web view), never the server's pages or a frame in a note. Paths
+  are relative to a picked folder and can't leave it (`..`, absolute paths and links that lead
+  outside are refused); hidden folders and `node_modules` aren't listed or written into.
+- **Getting there and back:** the collection switcher and the sign-in screen offer *Folders on
+  this iPhone/Mac* when the app says it can (`window.cpLocalFolders`); the Mac has File → Open
+  Folders on This Mac (⇧⌘O) and Open Your Library (⇧⌘L); the folders page has *Back to your
+  library*. The links are `commonplace://folders` and `commonplace://library`. The app starts
+  where it was last.
+- Tests: `test/ui/standalone.ui.ts` (the refresh, the merge, and the bridge with a stand-in for
+  the app) and `bun scripts/ios-folders.ts` (`ios/Tests/UI/FoldersTests.swift` on the
+  simulator: a folder opened, followed, typed into, and open again after a restart).
 
 ## 8. Security model
 

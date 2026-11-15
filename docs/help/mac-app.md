@@ -7,6 +7,7 @@ The **DO Notes** Mac app shows the same DO Notes as the web, in windows of its o
 
 - **Windows and tabs:** **File → New Window** (⌘N) opens another; **Window → Merge All Windows** puts them in tabs. Each window's title is the note open in it.
 - **The keys you know:** the web's shortcuts work as they do in a browser (⌘K, ⌘O, ⌘F and the rest, see [Keyboard shortcuts](shortcuts.md)). The app adds **Reload Page** (⌘R), zoom (⌘+, ⌘−, ⌘0), and **Go → Back** and **Forward** (⌘[ and ⌘]).
+- **Help:** **Help → DO Notes Help** (⌘?) opens this help in the window, and **Keyboard Shortcuts** goes straight to the keys. The search box in the Help menu finds menu commands.
 - **Files:** adding a picture or a file opens the Mac's own file chooser, and exports and downloads ask where to save, then show the file in the Finder. Links to other sites open in your browser.
 
 ## Signing in with Touch ID
@@ -24,6 +25,12 @@ Add a passkey in **Settings → Account → Passkeys** (in DO Notes, not the app
 Every window changes at once. Sign in once for each.
 
 Settings also has **Open DO Notes when you log in**.
+
+## Folders on this Mac
+
+The app can open any folder of Markdown notes on this Mac or in iCloud Drive directly, with no server and no kit: **File → Open Folders on This Mac** (⇧⌘O), then **Open a folder**. The collection list in the file panel offers it too. The notes stay where they are, as plain files.
+
+Typing is saved to the file as you go, and a file that another app adds, changes, moves or removes shows within a couple of seconds, so a folder that another editor, a script or iCloud Drive also writes to stays up to date while it's open. A note changed in both places at once keeps both changes when they're on different lines; otherwise what you typed stays and the other version is saved beside it. **File → Open Your Library** (⇧⌘L) goes back to your collections. More in [On the iPhone](iphone.md), which works the same way.
 
 ## Sharing from other apps
 

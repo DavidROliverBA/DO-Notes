@@ -718,6 +718,10 @@ alter table connections add column if not exists send_hint text;
 -- folders, and a restore point taken before each conversion (every note's path and text, and the
 -- stored folders), so it can be undone for 30 days.
 alter table vaults add column if not exists relationships_at timestamptz;
+
+-- The collection's setup for the in-app assistant (src/assistantSetup.ts): which note holds its
+-- instructions, which its memory, the folder of skills, and whether it may read whole folders.
+alter table vaults add column if not exists assistant jsonb not null default '{}';
 create table if not exists restore_points (
   id          bigserial primary key,
   vault_id    bigint not null references vaults(id) on delete cascade,

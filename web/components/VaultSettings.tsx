@@ -1,4 +1,5 @@
-// Settings → This collection: setup (F20: where it's kept, people, home, starter types), name, how a
+// Settings → This collection: setup (F20: where it's kept, people, home, starter types), name, what
+// the AI assistant is given here (AssistantSetup.tsx), how a
 // GitHub collection sends its changes (F19), members and invitations, import, export, and leave or
 // delete.
 
@@ -7,6 +8,7 @@ import { exportAixf } from "../lib/aixf";
 import { useEffect, useRef, useState } from "react";
 import { api, type Role, type User, type Vault } from "../lib/api";
 import { navigate } from "../lib/router";
+import { AssistantSetup } from "./AssistantSetup";
 import { CollectionSetup } from "./CollectionSetup";
 import { GitHubSending } from "./GitHubSending";
 import { confirmDialog, promptDialog, toast, toastError } from "../ui/overlays";
@@ -176,6 +178,8 @@ export function VaultSettings({ vault, user, onClose, onChanged }: { vault: Vaul
           Your role: <b>{vault.role}</b>. {vault.note_count} notes.
         </p>
       </section>
+
+      <AssistantSetup vault={vault} onClose={onClose} />
 
       {vault.git_repo && <GitHubSending vault={vault} />}
 

@@ -38,6 +38,7 @@ import { MENU_SEPARATOR, Menu } from "../web/ui/Menu";
 import { confirmDialog, Overlays, promptDialog, toast, toastError } from "../web/ui/overlays";
 import { PanelToggle } from "../web/ui/PanelToggle";
 import { searchNotes } from "./search";
+import * as native from "./nativeFolders";
 import * as vault from "./vault";
 
 // What works without a server, in the palette, the ⋯ menu and the / menu. The rest (history,
@@ -74,6 +75,15 @@ const store = {
 const useNotes = () => useSyncExternalStore(vault.subscribe, vault.allNotes);
 const useCurrent = () => useSyncExternalStore(vault.subscribe, vault.vaultId);
 const narrow = () => window.matchMedia("(max-width: 820px)").matches;
+
+/** In the app: the folders open last time (their ids), to open again at the next start. */
+const openBefore = (): string[] => {
+  try {
+    return JSON.parse(store.get("open-folders") || "[]");
+  } catch {
+    return [];
+  }
+};
 const noop = () => {};
 
 export function App() {
@@ -93,6 +103,10 @@ export function App() {
   const fullWidth = useFullWidth();
 
   useEffect(() => vault.onSaveError((e) => toastError(e)), []);
+  // In the app, the open folders are remembered, to open again at the next start.
+  useEffect(() => {
+    if (vid && native.inApp()) store.set("open-folders", JSON.stringify(vault.nativeIds()));
+  }, [vid, notes]);
   useEffect(() => void requestAnimationFrame(() => setReady(true)), []);
   // Each folder keeps its own bookmarks and saved searches (in this browser).
   useEffect(() => {
@@ -263,6 +277,7 @@ export function App() {
       if (!ok) return;
     }
     await vault.closeFolder(id);
+    if (native.inApp()) store.set("open-folders", JSON.stringify(vault.nativeIds()));
     if (vault.isOpen()) opened();
     else navigate("/");
   }
@@ -342,10 +357,24 @@ function Welcome({ onOpened, onBack }: { onOpened: () => void; onBack?: () => vo
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
+  const app = native.inApp();
   const folders = vault.supportsFolders();
   const open = vault.openFolders();
+  const [mine, setMine] = useState<native.NativeFolder[]>([]);
 
-  useEffect(() => void vault.rememberedFolders().then(setKnown), []);
+  useEffect(() => void (app ? native.knownFolders().then(setMine, () => {}) : vault.rememberedFolders().then(setKnown)), []);
+  // In the app, the folders that were open last time open again by themselves.
+  useEffect(() => {
+    if (!app || open.length || onBack) return;
+    const last = openBefore();
+    if (!last.length) return;
+    void run(async () => {
+      const known = await native.knownFolders();
+      const again = last.map((id) => known.find((f) => f.id === id)).filter((f): f is native.NativeFolder => !!f);
+      if (!again.length) throw Object.assign(new Error("none"), { name: "AbortError" });
+      for (const f of again) await vault.openFolder((await native.open(f)) as unknown as FileSystemDirectoryHandle);
+    });
+  }, []);
 
   async function run(f: () => Promise<void>) {
     setBusy(true);
@@ -361,6 +390,18 @@ function Welcome({ onOpened, onBack }: { onOpened: () => void; onBack?: () => vo
   }
 
   const pickFolder = () => run(async () => vault.openFolder(await (window as any).showDirectoryPicker({ id: "commonplace", mode: "readwrite" })));
+  const pickMine = () =>
+    run(async () => {
+      const dir = await native.pick();
+      if (!dir) throw Object.assign(new Error("closed"), { name: "AbortError" });
+      await vault.openFolder(dir as unknown as FileSystemDirectoryHandle);
+    });
+  const reopenMine = (f: native.NativeFolder) => run(async () => vault.openFolder((await native.open(f)) as unknown as FileSystemDirectoryHandle));
+  const forgetMine = async (f: native.NativeFolder) => {
+    await native.forget(f.id);
+    setMine(await native.knownFolders());
+  };
+  const where = /iPhone|iPad/.test(navigator.userAgent) ? (/iPad/.test(navigator.userAgent) ? "iPad" : "iPhone") : "Mac";
   const reopen = (dir: FileSystemDirectoryHandle) =>
     run(async () => {
       const ok = (await (dir as any).requestPermission({ mode: "readwrite" })) === "granted";
@@ -393,8 +434,32 @@ function Welcome({ onOpened, onBack }: { onOpened: () => void; onBack?: () => vo
           <Icon name="book" size={28} />
           <h1>DO Notes</h1>
         </div>
-        <p className="muted">A Markdown editor for folders of notes. Your files stay on this computer: nothing is uploaded.</p>
-        {folders ? (
+        <p className="muted">{app ? `Folders of Markdown notes on this ${where}, or in iCloud Drive. The files stay where they are: nothing is uploaded.` : "A Markdown editor for folders of notes. Your files stay on this computer: nothing is uploaded."}</p>
+        {app ? (
+          <>
+            {mine.length > 0 && (
+              <ul className="standalone-folders" aria-label="Folders opened before">
+                {mine.map((f, i) => {
+                  const isOpen = open.some((o) => o.name === f.name);
+                  return (
+                    <li key={f.id}>
+                      <button className={i === 0 && !open.length ? "primary" : ""} disabled={busy} onClick={() => void reopenMine(f)}>
+                        <Icon name="folder" /> {isOpen ? `Go to ${f.name}` : `Open ${f.name}`}
+                      </button>
+                      <button className="icon-btn quiet" title={`Take ${f.name} off this list`} aria-label={`Take ${f.name} off this list`} onClick={() => void forgetMine(f)}>
+                        <Icon name="x" size={14} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <button className={mine.length ? "" : "primary"} disabled={busy} onClick={() => void pickMine()}>
+              <Icon name="folder" /> {open.length || mine.length ? "Open another folder" : "Open a folder"}
+            </button>
+            <p className="muted small">Changes are saved to the files as you type, and files that other apps add or change show here as they happen.</p>
+          </>
+        ) : folders ? (
           <>
             {known.length > 0 && (
               <ul className="standalone-folders" aria-label="Folders opened before">
@@ -438,8 +503,13 @@ function Welcome({ onOpened, onBack }: { onOpened: () => void; onBack?: () => vo
           onChange={(e) => fromInput(e.currentTarget, e.currentTarget.files?.[0]?.webkitRelativePath.split("/")[0] || "Folder")}
         />
         <input ref={filePicker} type="file" hidden multiple accept=".md,text/markdown,image/*" onChange={(e) => fromInput(e.currentTarget, "Files")} />
-        <p className="muted small">Or drop Markdown files here.</p>
+        {!app && <p className="muted small">Or drop Markdown files here.</p>}
         <div className="row">
+          {app && (
+            <button className="quiet" onClick={() => void native.backToLibrary()}>
+              <Icon name="chevron-left" size={16} /> Back to your library
+            </button>
+          )}
           {onBack && (
             <button className="quiet" onClick={onBack}>
               <Icon name="chevron-left" size={16} /> Back to {vault.vaultName()}
@@ -789,6 +859,18 @@ function NoteScreen(p: {
   const [renaming, setRenaming] = useState(false);
   const [generation, setGeneration] = useState(0);
   const editor = useRef<EditorHandle>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  // On a phone the header lies over the top of the note (web/styles/phone.css): the text starts
+  // below it by the header's own height, the status bar's strip included.
+  useEffect(() => {
+    const view = viewRef.current;
+    const header = headerRef.current;
+    if (!view || !header) return;
+    const fit = new ResizeObserver(() => view.style.setProperty("--note-header-h", `${header.offsetHeight}px`));
+    fit.observe(header);
+    return () => fit.disconnect();
+  }, [p.note.id]);
   const preview = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const notesRef = useRef(p.notes);
@@ -840,6 +922,26 @@ function NoteScreen(p: {
     window.addEventListener("cp-note-replaced", on);
     return () => window.removeEventListener("cp-note-replaced", on);
   }, [p.note.id]);
+  // The note's file was changed by something else (vault.refresh): only what differs goes into
+  // the editor, so the cursor and the scroll stay where they are.
+  useEffect(() => {
+    const on = (e: Event) => {
+      if ((e as CustomEvent).detail !== p.note.id) return;
+      const next = vault.getNote(p.note.id)?.content ?? "";
+      const now = ytext.toString();
+      if (next === now) return;
+      let a = 0;
+      while (a < now.length && a < next.length && now[a] === next[a]) a++;
+      let z = 0;
+      while (z < now.length - a && z < next.length - a && now[now.length - 1 - z] === next[next.length - 1 - z]) z++;
+      ytext.doc!.transact(() => {
+        if (now.length - z > a) ytext.delete(a, now.length - z - a);
+        if (next.length - z > a) ytext.insert(a, next.slice(a, next.length - z));
+      });
+    };
+    window.addEventListener("cp-note-updated", on);
+    return () => window.removeEventListener("cp-note-updated", on);
+  }, [p.note.id, ytext]);
   useEffect(() => void (generation === 0 && setTimeout(() => editor.current?.restorePlace())), []);
 
   function onPreviewClick(e: React.MouseEvent) {
@@ -965,8 +1067,8 @@ function NoteScreen(p: {
   return (
     <>
       <main className="main">
-        <div className={`note-view mode-${mode}${p.note.width ? ` width-${p.note.width}` : ""}`}>
-          <header className="note-header">
+        <div ref={viewRef} className={`note-view mode-${mode}${p.note.width ? ` width-${p.note.width}` : ""}`}>
+          <header ref={headerRef} className="note-header">
             <PanelToggle side="left" open={p.leftOpen} onToggle={p.onToggleLeft} />
             <div className="note-title-wrap">
               <div className="breadcrumb">{folder && <span>{folder.split("/").join(" / ")}</span>}</div>

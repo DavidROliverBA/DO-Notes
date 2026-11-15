@@ -102,6 +102,10 @@ export function openHelp(page = "index"): void {
   open = helpPageFor(page)?.id ?? "index";
   emit();
 }
+// The Mac app's Help menu (ios/Mac/CommonplaceMacApp.swift) asks for a page by event: the page's
+// name is checked by helpPageFor, so anything else opens the first page.
+if (typeof window !== "undefined") window.addEventListener("cp-help", (e) => openHelp(String((e as CustomEvent).detail || "index")));
+
 export function closeHelp(): void {
   open = null;
   emit();

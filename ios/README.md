@@ -23,10 +23,12 @@ share extension that saves links, text and photos to the Inbox. The Mac app (`Ma
 ## Build and test
 
 ```sh
+bun run standalone           # the client for folders on the device, which goes inside the app
 cd ios
 xcodegen                     # makes Commonplace.xcodeproj from project.yml (not kept in git)
 xcodebuild -scheme Commonplace -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -derivedDataPath build test
 cd .. && bun scripts/ios-e2e.ts   # end to end on the simulator against a scratch server
+bun scripts/ios-folders.ts        # folders on the iPhone, on the simulator (no server)
 ```
 
 The end-to-end run also shares through the real share sheet (`Tests/UI/ShareSheetTests.swift`:

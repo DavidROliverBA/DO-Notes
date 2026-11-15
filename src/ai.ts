@@ -15,13 +15,14 @@
 import { z } from "zod";
 import { HttpError, type User } from "./auth";
 import { checkBudget, record, touch, withKey } from "./assistants";
+import * as setup from "./assistantSetup";
 import { complete, type Call, type Msg, ProviderError, type Result, type ToolSpec, type Usage } from "./llm";
 import * as notes from "./notes";
 import { settings } from "./settings";
 import { slugs } from "./connections";
 import { alwaysAsks, callOutsideTool, describeOutsideCall, offered, type Offered, outsideSends, outsideSpecs, summariseOutside } from "./outside";
 import { callWebTool, describeWebCall, isWebTool, webSpecs } from "./web";
-import { callTool, inputSchema, type Preview, type ToolCtx, toolsFor } from "./tools";
+import { callTool, inputSchema, type Preview, type Tool, type ToolCtx, toolsFor } from "./tools";
 import { listTypes } from "./typeIndex";
 import type { TypeDef } from "./types";
 import * as vaults from "./vaults";
@@ -163,7 +164,7 @@ function typesBrief(types: TypeDef[]): string {
   return ["Types in this collection (a note is one when its properties say type: Name):", ...types.slice(0, 30).map((t) => `- ${t.name}, ${t.count} notes: ${t.properties.map(prop).join(", ") || "no properties"}`)].join("\n");
 }
 
-function system(user: User, assistant: string, vault: vaults.Vault, note: notes.Note | null, clientTools: string[], types: TypeDef[] = [], web: string[] = [], outside: Map<string, Offered> = new Map()) {
+function system(user: User, assistant: string, vault: vaults.Vault, note: notes.Note | null, clientTools: string[], types: TypeDef[] = [], web: string[] = [], outside: Map<string, Offered> = new Map(), own = "") {
   const today = new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeZone: settings.timeZone }).format(new Date());
   const lines = [
     `You are ${assistant}, an assistant inside DO Notes, ${user.name}'s markdown knowledge base (plain Markdown: notes in folders, [[wikilinks]], #tags, YAML properties). Today is ${today}.`,
@@ -193,6 +194,8 @@ function system(user: User, assistant: string, vault: vaults.Vault, note: notes.
     `Current collection: “${vault.name}” (id ${vault.id}, ${vault.note_count} notes; ${user.name} is ${vault.role === "viewer" ? "a viewer here, so you can only read" : `an ${vault.role}`}). Tools use this collection unless told otherwise.`,
     "",
     typesBrief(types),
+    // The collection's own instructions, memory and skills (src/assistantSetup.ts).
+    ...(own ? ["", own] : []),
   ];
   if (note) {
     const body = note.content.length > NOTE_CHARS ? note.content.slice(0, NOTE_CHARS) + "\n…(cut off: read_note for the rest)" : note.content;
@@ -215,6 +218,12 @@ function summarise(name: string, input: Record<string, unknown>, out: unknown): 
       return `Listed ${o.notes?.length ?? 0} notes${input.folder ? ` in ${input.folder}` : ""}`;
     case "list_tags":
       return `Listed ${o.tags?.length ?? 0} tags`;
+    case "remember":
+      return `Remembered “${o.remembered ?? input.text}”`;
+    case "use_skill":
+      return `Used the skill ${o.skill ?? input.name}`;
+    case "read_folder":
+      return `Read ${o.returned ?? 0} of ${o.total ?? 0} notes in ${input.folder ? String(input.folder) : "the collection"}${o.left ? ` (${o.left} more to read)` : ""}`;
     case "list_vaults":
       return "Listed collections";
     case "list_types":
@@ -259,7 +268,14 @@ async function chat(user: User, req: ChatRequest, { assistant, role, vault }: Pr
     send({ type: "end", messages, pending, usage, cost: assistant.price ? cost : null, today: assistant.spent_today + cost, cap: assistant.daily_cap, ...extra });
   };
 
-  const serverTools = toolsFor(ctx);
+  // The collection's own setup: its instructions, memory and skills, and the tools they bring.
+  const own = await setup.forChat(vault.id, ctx.canWrite);
+  const serverTools: Tool[] = [...toolsFor(ctx), ...own.tools];
+  const runOwn = (t: Tool, input: unknown) => {
+    const parsed = t.input.safeParse(input ?? {});
+    if (!parsed.success) throw new HttpError(400, parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
+    return t.run(ctx, parsed.data);
+  };
   const clientNames = new Set(req.clientTools.map((t) => t.name));
   const web = req.web && assistant.web ? await webSpecs(user.id) : [];
   const webNames = new Set(web.map((t) => t.name));
@@ -277,10 +293,12 @@ async function chat(user: User, req: ChatRequest, { assistant, role, vault }: Pr
 
   const run = async (c: Call): Promise<Result> => {
     try {
-      const out = webNames.has(c.name) ? await callWebTool(user.id, c.name, c.input) : outsideNames.has(c.name) ? await callOutsideTool(connected, c.name, c.input) : await callTool(ctx, c.name, c.input);
+      const mine = own.tools.find((t) => t.name === c.name);
+      const out = webNames.has(c.name) ? await callWebTool(user.id, c.name, c.input) : outsideNames.has(c.name) ? await callOutsideTool(connected, c.name, c.input) : mine ? await runOwn(mine, c.input) : await callTool(ctx, c.name, c.input);
       const tool = serverTools.find((t) => t.name === c.name);
       send({ type: "tool", id: c.id, name: c.name, input: c.input, ok: true, summary: summariseOutside(connected, c.name, c.input, out) ?? summarise(c.name, c.input, out), noteId: tool?.writes ? ((out as any)?.id ?? null) : undefined });
-      return { id: c.id, name: c.name, content: clip(JSON.stringify(out)) };
+      // A whole folder keeps to its own, larger limit (assistantSetup.FOLDER_CHARS).
+      return { id: c.id, name: c.name, content: c.name === "read_folder" && mine ? JSON.stringify(out) : clip(JSON.stringify(out)) };
     } catch (e) {
       const message = e instanceof HttpError ? e.message : "That tool failed on the server";
       if (!(e instanceof HttpError)) console.error(`ai tool ${c.name} failed:`, e);
@@ -323,7 +341,7 @@ async function chat(user: User, req: ChatRequest, { assistant, role, vault }: Pr
     if (step > 0) send({ type: "turn" });
     let reply;
     try {
-      reply = await complete(assistant, system(user, assistant.name, vault, note, [...clientNames], types, [...webNames], connected), messages, specs, signal, (delta) => send({ type: "text", delta }));
+      reply = await complete(assistant, system(user, assistant.name, vault, note, [...clientNames], types, [...webNames], connected, own.prompt), messages, specs, signal, (delta) => send({ type: "text", delta }));
     } catch (e) {
       if (e instanceof ProviderError) throw new HttpError(e.status, e.message);
       throw e;
@@ -374,7 +392,10 @@ async function chat(user: User, req: ChatRequest, { assistant, role, vault }: Pr
         results.push(await run(c)); // reports why it can't be done, in the tool's own words
         continue;
       }
-      const auto = AUTO_ON_OPEN_NOTE.has(c.name) && preview.noteId !== null && preview.noteId === req.noteId && !usedAnotherVault(messages, vault.id, mine) && !webBefore;
+      // Straight away: a small change to the open note, or a line of memory. Never to the notes the
+      // assistant takes its instructions from, and never once it has read from outside.
+      const clean = !usedAnotherVault(messages, vault.id, mine) && !webBefore;
+      const auto = clean && (c.name === "remember" ? own.tools.includes(tool) : AUTO_ON_OPEN_NOTE.has(c.name) && preview.noteId !== null && preview.noteId === req.noteId && !own.guards(preview.path));
       if (auto) results.push(await run(c));
       else pending.push({ id: c.id, name: c.name, input: c.input, kind: "approve", preview });
     }

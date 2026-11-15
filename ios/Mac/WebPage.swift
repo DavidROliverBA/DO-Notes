@@ -22,6 +22,9 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var watching: [NSKeyValueObservation] = []
     private var observers: [NSObjectProtocol] = []
     private var server: URL { AppConfig.serverURL }
+    /// Folders on this Mac (Local/LocalFolders.swift): the other thing a window shows.
+    private let folders = LocalFolders()
+    @Published private(set) var showingFolders = false
 
     init(open url: URL? = nil) {
         let config = WKWebViewConfiguration()
@@ -34,8 +37,11 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if #available(macOS 15.0, *) { config.writingToolsBehavior = .complete }
         // Apple Intelligence for an assistant (AI/AppleModel.swift, web/lib/appleModel.ts).
         AppleModel.install(in: config)
+        folders.install(in: config)
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
+        folders.webView = webView
+        folders.showLibrary = { [weak self] in self?.showLibrary() }
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -55,7 +61,28 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             centre.addObserver(forName: AppConfig.serverChanged, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.serverChanged() } },
             centre.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.cameBack() } },
         ]
-        webView.load(URLRequest(url: url.flatMap(target) ?? server))
+        // A new window opens where the last one was: the server's library, or folders on this Mac.
+        if let url, let t = target(url) { webView.load(URLRequest(url: t)) }
+        else if url?.host != "library", url?.host == "folders" || UserDefaults.standard.bool(forKey: LocalFolders.startKey), LocalFolders.page != nil { showFolders() }
+        else { webView.load(URLRequest(url: server)) }
+    }
+
+    /// Folders on this Mac: the standalone client from the app's bundle, with the app as its file
+    /// system. New windows start here until the library is chosen again.
+    func showFolders() {
+        guard let page = LocalFolders.page else { return }
+        UserDefaults.standard.set(true, forKey: LocalFolders.startKey)
+        problem = nil
+        showingFolders = true
+        if !LocalFolders.isPage(webView.url) { webView.loadFileURL(page, allowingReadAccessTo: page) }
+    }
+
+    /// The server's library.
+    func showLibrary() {
+        UserDefaults.standard.set(false, forKey: LocalFolders.startKey)
+        folders.stopWatching()
+        showingFolders = false
+        webView.load(URLRequest(url: server))
     }
 
     // MARK: What the menus do
@@ -64,17 +91,31 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         problem = nil
         if webView.url == nil || !isOurs(webView.url) { webView.load(URLRequest(url: server)) } else { webView.reload() }
     }
+    /// The help built into the page (web/lib/help.ts), in the library and in folders alike. Before
+    /// sign-in there's no help on the page, so nothing shows.
+    func help(_ page: String = "index") {
+        guard isOurs(webView.url), page.allSatisfy({ $0.isLetter || $0 == "-" }) else { return }
+        webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('cp-help', { detail: '\(page)' }))")
+    }
     func goBack() { webView.goBack() }
     func goForward() { webView.goForward() }
     func zoom(by step: CGFloat?) { webView.pageZoom = step.map { min(3, max(0.5, webView.pageZoom + $0)) } ?? 1 }
 
     /// A deep link (commonplace://open/<path>) or a link to one of the server's pages.
     func open(_ url: URL) {
-        if let t = target(url) { webView.load(URLRequest(url: t)) }
+        // commonplace://folders: folders on this Mac; commonplace://library: back to the server's.
+        if url.scheme == "commonplace", url.host == "folders" { return showFolders() }
+        if url.scheme == "commonplace", url.host == "library" { return showLibrary() }
+        if let t = target(url) {
+            folders.stopWatching()
+            showingFolders = false
+            webView.load(URLRequest(url: t))
+        }
     }
 
     private func target(_ url: URL) -> URL? {
         if url.scheme == "commonplace" {
+            if url.host == "folders" || url.host == "library" { return nil }
             // commonplace://open/Projects/Roof → <server>/Projects/Roof
             var path = url.path
             if url.host != "open", let host = url.host { path = "/" + host + path }
@@ -88,7 +129,8 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
 
     private func serverChanged() {
         problem = nil
-        webView.load(URLRequest(url: server))
+        // A window showing folders stays on them: the server chosen is for the library.
+        if !showingFolders { webView.load(URLRequest(url: server)) }
         keeper.check(webView.configuration.websiteDataStore.httpCookieStore, force: true)
     }
 
@@ -103,6 +145,7 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private func isOurs(_ url: URL?) -> Bool {
         guard let url else { return false }
         if url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" { return true }
+        if LocalFolders.isPage(url) { return true }
         return url.host == server.host && url.port == server.port
     }
 
@@ -111,6 +154,11 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         if action.shouldPerformDownload { return (.download, preferences) }
         guard let url = action.request.url else { return (.cancel, preferences) }
+        // The page's own links to the app (commonplace://folders, …/library) stay in this window.
+        if url.scheme == "commonplace", action.targetFrame?.isMainFrame != false {
+            open(url)
+            return (.cancel, preferences)
+        }
         // Frames (dataviewjs's sandbox, embeds) load what they load; only the page itself is steered.
         if action.targetFrame?.isMainFrame == false { return (.allow, preferences) }
         if isOurs(url) { return (.allow, preferences) }

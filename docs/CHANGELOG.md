@@ -4,6 +4,17 @@ What's been finished, newest first, with the date and the release or commit. Wha
 [BACKLOG.md](BACKLOG.md); finished designs are in [design/](design/). Releases on GitHub carry the
 same notes.
 
+- **2026-11-29** — **Listen in Apple's voices, in the apps** (release v0.0.118; F47 step 2).
+  In the iPhone and Mac apps, Listen speaks with Apple's own voices (AVSpeechSynthesizer), the
+  ones Spoken Content uses, Premium and Enhanced first and novelty voices left out.
+  - The page hands the app the whole note and where to start, and the app reads on by itself
+    (`ios/Speech/SpeechBridge.swift`, `web/lib/appSpeech.ts`), saying which sentence it's on. So
+    on the iPhone it plays on with the screen locked (the audio background mode, a
+    `.spokenAudio` session), with the title and "3 of 41" on the lock screen and its pause, play
+    and skip; a Mac's media keys do the same.
+  - **Use your Personal Voice…** at the foot of the voice menu asks to use it, and then it's the
+    voice.
+  - In a browser nothing changes: its own speech, as before. Needs the apps rebuilt (build 28).
 - **2026-11-29** — **Anyone can install the agent helper and Kokoro** (release v0.0.117; F47
   step 6). Settings → **Agents** shows one line to paste into Terminal on a Mac, with a tick box
   for Kokoro: it runs `install.sh` from that DO Notes, which fetches the helper from the same

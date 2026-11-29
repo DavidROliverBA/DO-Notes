@@ -17,6 +17,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private var pending: URL?
     /// Folders on this iPhone (Local/LocalFolders.swift): the other thing the app shows.
     private let folders = LocalFolders()
+    /// Listen in Apple's voices (Speech/SpeechBridge.swift), playing on with the screen locked.
+    private let speech = SpeechBridge()
 
     override func loadView() {
         let config = WKWebViewConfiguration()
@@ -29,6 +31,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // than only in a panel. Grammarly's keyboard needs nothing here (docs/help/iphone.md).
         if #available(iOS 18.0, *) { config.writingToolsBehavior = .complete }
         folders.install(in: config)
+        speech.install(in: config)
         // The app keeps the page above the keyboard itself (below), so the web client needn't
         // work the keyboard's height out from the visual viewport (web/main.tsx).
         if Self.nativeKeyboard {
@@ -48,6 +51,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         web.accessibilityIdentifier = "commonplace-web"
         webView = web
         folders.webView = web
+        speech.webView = web
         folders.showLibrary = { [weak self] in self?.showLibrary() }
         // The web view ends where the keyboard begins, and moves with it as it comes and goes:
         // the page is simply shorter while you type, so the bar above the keyboard and the
@@ -225,6 +229,11 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
             return .download
         }
         return response.canShowMIMEType ? .allow : .download
+    }
+
+    /// A new page: the last one's reading goes with it.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        speech.pageLeft()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -141,6 +141,8 @@ What's read is the note's words: headings, paragraphs, lists, quotes and a callo
 
 The voices are your device's. The better ones (**Enhanced** and **Premium**, listed first) are downloaded in Settings → Accessibility → **Spoken Content** → **Voices**, on the iPhone or the Mac.
 
+In the DO Notes apps on the iPhone and the Mac, the voices are Apple's own, the ones Spoken Content uses, and the app reads the note itself: on the iPhone it carries on with the screen locked or while you use another app, and the lock screen's controls pause it and move back and on a sentence. On the Mac, the keyboard's play and skip keys do the same. If you've made a **Personal Voice** (Settings → Accessibility → Personal Voice), choose **Use your Personal Voice…** at the bottom of the voice menu: once you allow it, it's the voice.
+
 ## Record with Kokoro
 
 To keep a note as audio, to listen to anywhere (your iPhone, offline), use **⋯** → **Share & export** → **Record with Kokoro…**. Kokoro is an open voice model that runs on your Mac, through the [agent helper](ai.md); it isn't sent anywhere. It's a choice when you install the helper, because it's large (about 750 MB with its voice model, which comes with the first recording); without it, the dialog shows the line that adds it.

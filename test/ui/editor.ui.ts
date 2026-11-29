@@ -6300,6 +6300,125 @@ describe("Listen (F47)", () => {
     }
   });
 
+  test("in the apps, Apple's voices: the app is handed the whole note and reads on by itself; the lock screen's pause, skip and play; Personal Voice; closing lets the note go", async () => {
+    const n = await note("App listen.md", "One. Two. Three.\n");
+    const p = await openNote(n.id);
+    // A stand-in for the app's speech bridge (ios/Speech/SpeechBridge.swift): it says each
+    // sentence in `ms`, telling the page as the app does, and `remote` plays the lock screen.
+    const fakeApp = () => {
+      type Q = { id: number; sentences: { text: string; gap: number }[]; from: number; voice: string; rate: number; title: string };
+      const w = window as unknown as {
+        webkit: unknown;
+        cpSpeechInfo: unknown;
+        cpSpeech?: (e: unknown) => void;
+        cpApp: { queued: Q[]; ops: string[]; ms: number; remote(cmd: "pause" | "play" | "next"): void };
+      };
+      const voices = [
+        { id: "daniel", name: "Daniel", lang: "en-GB", quality: "default", personal: false },
+        { id: "serena", name: "Serena", lang: "en-GB", quality: "premium", personal: false },
+        { id: "thomas", name: "Thomas", lang: "fr-FR", quality: "enhanced", personal: false },
+      ];
+      w.cpSpeechInfo = { voices, personal: "ask" };
+      let q: Q | null = null;
+      let at = 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const tell = (e: unknown) => w.cpSpeech?.(e);
+      const say = () => {
+        if (!q) return;
+        tell({ t: "at", id: q.id, i: at });
+        timer = setTimeout(() => {
+          if (!q) return;
+          if (at + 1 >= q.sentences.length) return ((at = 0), tell({ t: "end", id: q.id }));
+          at++;
+          say();
+        }, w.cpApp.ms);
+      };
+      w.cpApp = {
+        queued: [],
+        ops: [],
+        ms: 60,
+        remote(cmd) {
+          if (!q) return;
+          clearTimeout(timer);
+          if (cmd === "pause") tell({ t: "paused", id: q.id });
+          else if (cmd === "next") ((at = Math.min(q.sentences.length - 1, at + 1)), tell({ t: "seek", id: q.id, i: at }));
+          else say();
+        },
+      };
+      w.webkit = {
+        messageHandlers: {
+          speech: {
+            postMessage(m: { op: string } & Partial<Q> & { i?: number }) {
+              w.cpApp.ops.push(m.op);
+              clearTimeout(timer);
+              if (m.op === "queue") {
+                q = m as Q;
+                at = m.from!;
+                w.cpApp.queued.push(q);
+                say();
+              } else if (m.op === "seek") at = m.i!;
+              else if (m.op === "release") q = null;
+              else if (m.op === "personal")
+                setTimeout(() => tell({ t: "voices", info: { voices: [...voices, { id: "mine", name: "David", lang: "en-GB", quality: "premium", personal: true }], personal: "allowed" } }), 30);
+            },
+          },
+        },
+      };
+    };
+    const app = () => p.evaluate(() => (window as unknown as { cpApp: { queued: { id: number; sentences: { text: string; gap: number }[]; from: number; voice: string; rate: number; title: string }[]; ops: string[] } }).cpApp);
+    try {
+      await p.evaluateOnNewDocument(fakeApp);
+      await p.reload({ waitUntil: "load" });
+      await p.waitForSelector(".note-body[data-synced]");
+      await until(async () => (await content(p)).includes("Three"));
+      await p.click('button[aria-label="Listen"]');
+      await p.waitForSelector(".listen-bar");
+      // Apple's voices for the note's language, Premium first, and Personal Voice to ask for.
+      expect(await p.$$eval(".listen-voice option", (o) => o.map((x) => x.textContent))).toEqual(["Serena (Premium)", "Daniel", "Use your Personal Voice…"]);
+      // The app was handed the whole note once, title and all, with the pauses, and read it to the end.
+      await p.waitForSelector('.listen-bar button[aria-label="Play"]');
+      const [first] = (await app()).queued;
+      expect(first!.sentences.map((s) => s.text)).toEqual(["App listen", "One.", "Two.", "Three."]);
+      // The pause after a heading, at the speed chosen (an earlier test left it at 1.5×).
+      expect(first!.sentences[0]!.gap).toBeCloseTo(0.45 / first!.rate);
+      expect([first!.from, first!.voice, first!.title]).toEqual([0, "serena", "App listen"]);
+      expect((await app()).queued.length).toBe(1);
+      expect(await where(p)).toBe("1 of 4");
+
+      // Slowly now. The lock screen pauses it: the bar says so.
+      await p.evaluate(() => ((window as unknown as { cpApp: { ms: number } }).cpApp.ms = 5000));
+      await p.click('.listen-bar button[aria-label="Play"]');
+      await p.waitForSelector('.listen-bar button[aria-label="Pause"]');
+      await p.evaluate(() => (window as unknown as { cpApp: { remote(c: string): void } }).cpApp.remote("pause"));
+      await p.waitForSelector('.listen-bar button[aria-label="Play"]');
+      // Skipped on from the lock screen while paused, then played from there.
+      await p.evaluate(() => (window as unknown as { cpApp: { remote(c: string): void } }).cpApp.remote("next"));
+      await until(async () => (await where(p)) === "2 of 4");
+      await p.evaluate(() => (window as unknown as { cpApp: { remote(c: string): void } }).cpApp.remote("play"));
+      await p.waitForSelector('.listen-bar button[aria-label="Pause"]');
+      await p.waitForFunction(() => document.querySelector(".cm-spoken")?.textContent === "One.");
+
+      // Paused here and skipped on: the app is told, for the lock screen's play.
+      await p.click('.listen-bar button[aria-label="Pause"]');
+      await p.click('.listen-bar button[aria-label="On a sentence"]');
+      expect((await app()).ops.slice(-2)).toEqual(["stop", "seek"]);
+
+      // Personal Voice: asked for, allowed, and then the voice.
+      await p.select(".listen-voice", "ask-personal");
+      await p.waitForFunction(() => (document.querySelector(".listen-voice") as HTMLSelectElement).value === "mine");
+      expect(await p.$$eval(".listen-voice option", (o) => o.map((x) => x.textContent))).toEqual(["Your Personal Voice (David)", "Serena (Premium)", "Daniel"]);
+      await p.click('.listen-bar button[aria-label="Play"]');
+      await until(async () => (await app()).queued.at(-1)!.voice === "mine");
+      expect((await app()).queued.at(-1)!.from).toBe(2);
+
+      // Closed: the app lets the note go, so the lock screen forgets it.
+      await p.click('.listen-bar button[aria-label="Stop listening"]');
+      expect((await app()).ops.at(-1)).toBe("release");
+    } finally {
+      await p.close();
+    }
+  });
+
   test("Record with Kokoro (⋯ → Share & export): says what's needed with no helper; with one, the voice, a sample and the options, then the recording is saved to Listen/ and played from the top of the note; recording again replaces it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "do-notes-speak-ui-"));
     const was = { home: process.env.DO_NOTES_AGENT_HOME, config: process.env.DO_NOTES_AGENT_CONFIG };

@@ -61,6 +61,8 @@ private struct Window: View {
             .navigationTitle(page.title)
             .focusedSceneObject(page)
             .onOpenURL { page.open($0) }
+            // A closed window's note isn't read on without it.
+            .onDisappear { page.closed() }
             .frame(minWidth: 480, minHeight: 360)
     }
 }

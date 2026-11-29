@@ -24,6 +24,7 @@ targets:
     sources:
       - App
       - Shared
+      - Speech
       - Intents
       - Local
       - Assets.xcassets
@@ -52,8 +53,9 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
-        # Reminders for dated tasks (F35) refresh in the background now and then.
-        UIBackgroundModes: [fetch]
+        # Reminders for dated tasks (F35) refresh in the background now and then; Listen (F47)
+        # plays on with the screen locked.
+        UIBackgroundModes: [fetch, audio]
         BGTaskSchedulerPermittedIdentifiers: [com.davidroliver.commonplace.reminders]
         # The service worker (offline, F4) runs in a web view only on the app's own domains.
         WKAppBoundDomains: [$(SERVER_DOMAIN)]
@@ -186,6 +188,7 @@ targets:
     sources:
       - Mac
       - Shared
+      - Speech
       - Intents
       - Local
       - Assets.xcassets

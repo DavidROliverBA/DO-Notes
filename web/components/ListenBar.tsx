@@ -2,22 +2,41 @@
 // play or pause, on a sentence, the voice, the speed, how far it has got, and close. The reader
 // itself is web/lib/listen.ts.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { listening, onVoicesChange, pause, play, setSpeed, setVoice, skip, snapshot, SPEEDS, speed, stop, subscribe, voice, voices } from "../lib/listen";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { askPersonal, listening, onVoicesChange, pause, play, setSpeed, setVoice, skip, snapshot, SPEEDS, speed, stop, subscribe, voice, voices } from "../lib/listen";
 import { Icon } from "../ui/Icon";
 
 const QUALITY = { premium: " (Premium)", enhanced: " (Enhanced)", default: "" } as const;
+/** The voice menu's last choice in the apps: ask to use the person's own Personal Voice. */
+const ASK_PERSONAL = "ask-personal";
 
 export function ListenBar({ noteKey }: { noteKey: string }) {
   useSyncExternalStore(subscribe, snapshot);
   // Browsers list their voices late: draw again when they arrive.
   const [, setTick] = useState(0);
-  useEffect(() => onVoicesChange(() => setTick((t) => t + 1)), []);
+  // Once Personal Voice is allowed, having asked for it here, it's the voice.
+  const asked = useRef(false);
+  useEffect(
+    () =>
+      onVoicesChange(() => {
+        const mine = asked.current && voices().find((v) => v.personal);
+        if (mine) ((asked.current = false), setVoice(mine.id));
+        setTick((t) => t + 1);
+      }),
+    [],
+  );
   const s = listening();
   if (s.key !== noteKey) return null;
   const list = voices();
   const current = voice();
   const n = s.sentences.length;
+  const ask = askPersonal();
+  const choose = (id: string) => {
+    if (id !== ASK_PERSONAL) return setVoice(id);
+    asked.current = true;
+    ask?.();
+    setTick((t) => t + 1);
+  };
   return (
     <div className="listen-bar" role="region" aria-label="Listen" data-playing={s.playing || undefined}>
       <button className="icon-btn" onClick={() => skip(-1)} disabled={s.at === 0} aria-label="Back a sentence" title="Back a sentence">
@@ -36,12 +55,13 @@ export function ListenBar({ noteKey }: { noteKey: string }) {
         <Icon name="skip-on" size={16} />
       </button>
       {list.length > 0 && (
-        <select className="listen-voice" value={current ?? ""} onChange={(e) => setVoice(e.target.value)} aria-label="Voice">
+        <select className="listen-voice" value={current ?? ""} onChange={(e) => choose(e.target.value)} aria-label="Voice">
           {list.map((v) => (
             <option key={v.id} value={v.id}>
-              {v.personal ? "Your Personal Voice" : `${v.name}${QUALITY[v.quality]}`}
+              {v.personal ? `Your Personal Voice (${v.name})` : `${v.name}${QUALITY[v.quality]}`}
             </option>
           ))}
+          {ask && <option value={ASK_PERSONAL}>Use your Personal Voice…</option>}
         </select>
       )}
       <select className="listen-speed" value={String(speed())} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Speed">

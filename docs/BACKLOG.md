@@ -407,7 +407,7 @@ in to a library for shared collections; and help says which is which in one shor
 
 One line each. Promote to **Next** with a "done when".
 
-- **Listen (F47; `docs/design/F47.md` is the design and progress list):** agreed 2026-11-29; steps 1, 3 and 6 done.
+- **Listen (F47; `docs/design/F47.md` is the design and progress list):** agreed 2026-11-29; steps 1, 2, 3 and 6 done (step 2 waits on the apps' rebuild and a try on the phone).
   Notes read aloud with Apple's voices (live, Listen on the toolbar) and Kokoro's Emma in the agent
   helper (Record with Kokoro, in Share & export). Being built.
 - **The assistant by ACP and MCP only (F46; `docs/design/F46.md` is the design and progress

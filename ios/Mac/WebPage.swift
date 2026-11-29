@@ -26,6 +26,8 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private let folders = LocalFolders()
     /// The page's way to the agent helper on this Mac (AgentBridge.swift).
     private let agents = AgentBridge()
+    /// Listen in Apple's voices (Speech/SpeechBridge.swift).
+    private let speech = SpeechBridge()
     @Published private(set) var showingFolders = false
 
     init(open url: URL? = nil) {
@@ -39,10 +41,12 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         if #available(macOS 15.0, *) { config.writingToolsBehavior = .complete }
         folders.install(in: config)
         agents.install(in: config)
+        speech.install(in: config)
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         folders.webView = webView
         agents.webView = webView
+        speech.webView = webView
         folders.showLibrary = { [weak self] in self?.showLibrary() }
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -176,9 +180,15 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         return response.canShowMIMEType ? .allow : .download
     }
 
+    /// The window has closed: its reading stops.
+    func closed() {
+        speech.pageLeft()
+    }
+
     /// A new page: the last one's sockets to the agent helper go with it.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         agents.closeAll()
+        speech.pageLeft()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

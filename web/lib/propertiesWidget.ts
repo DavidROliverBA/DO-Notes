@@ -11,6 +11,7 @@
 import { type EditorView, WidgetType } from "@codemirror/view";
 import { linkTargets, PROVENANCE, type TypeProp, typeOf as typeNameOf } from "../../src/types";
 import { chooseDialog, toast, toastError } from "../ui/overlays";
+import { audioLink } from "./render";
 import { relationKind, typeNamed, typesState } from "./types";
 import { deleteProp, emptyValue, minimalChange, type Prop, type PropType, type PropValue, readProps, renameProp, setProp } from "./frontmatter";
 
@@ -86,6 +87,8 @@ export class PropertiesWidget extends WidgetType {
     /** Part of eq: the editor is read-only until the note syncs, and the panel must then unlock. */
     readonly readOnly: boolean,
     readonly onEditYaml: (view: EditorView) => void,
+    /** Where an attachment is served, for a recording's player. */
+    readonly fileSrc: (path: string) => string = (path) => path,
   ) {
     super();
     const type = typeNameOf(Object.fromEntries((readProps(yaml) ?? []).map((p) => [p.key, p.value])));
@@ -161,7 +164,8 @@ export class PropertiesWidget extends WidgetType {
   }
 
   private row(view: EditorView, p: Prop, ro: boolean) {
-    const row = el("div", { className: `prop-row prop-${p.type}` });
+    // A recording stays in view when the panel is folded on a phone.
+    const row = el("div", { className: `prop-row prop-${p.type}${audioLink(p.value) ? " prop-audio-row" : ""}` });
     row.dataset.key = p.key;
     // The whole name on hover (a narrow column ends it in "…"); focus shows it all to edit.
     const key = literal(el("input", { className: "prop-key", value: p.key, disabled: ro, spellcheck: false, title: p.key }));
@@ -196,6 +200,12 @@ export class PropertiesWidget extends WidgetType {
   private valueEditor(view: EditorView, p: Prop, ro: boolean): HTMLElement {
     const set = (v: PropValue) => commit(view, (y) => setProp(y, p.key, v));
     const s = this.schema.find((x) => x.name === p.key);
+    const audio = audioLink(p.value);
+    if (audio) {
+      const player = el("audio", { className: "prop-audio", controls: true, preload: "metadata", src: this.fileSrc(audio), title: audio });
+      player.setAttribute("aria-label", `Play ${audio.split("/").pop()}`);
+      return player;
+    }
     if (p.key === "type" && !p.readOnly) return this.typeEditor(p, ro, set);
     const prov = provenanceOf(p);
     if (prov) return this.provenanceEditor(view, prov, ro);

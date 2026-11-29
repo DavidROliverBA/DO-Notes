@@ -149,7 +149,7 @@ To keep a note as audio, to listen to anywhere (your iPhone, offline), use **⋯
 
 The dialog has the **voice** (British and American, best first, with its makers' grade; **▶ Sample** reads the note's first sentence in it), the **speed**, what to **read** (the whole note, from the cursor, or the selection; tables and a saved article's summary can be left out) and the **file** size. It says how long the recording will be, how big, and how long it takes to make. A file can be up to 25 MB, about 50 minutes at the standard size.
 
-The recording is saved in the **Listen** folder and plays from the top of the note. Recording again replaces it. Without the helper on a Mac, the dialog says what's needed.
+The recording is saved in the **Listen** folder and named in the note's **recording** property (`recording: "[[Listen/Kitchen plan.m4a]]"`), where it plays, in the editor and the reading view; on the iPhone it shows even while the properties are folded away. The note's text is left as it was. Recording again replaces it. Any property that is just a link to an audio file plays the same way. Without the helper on a Mac, the dialog says what's needed.
 
 ## The note's ⋯ menu
 

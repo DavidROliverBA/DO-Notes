@@ -27,6 +27,7 @@ import { userColor } from "../lib/links";
 import { renderMarkdown, toggleTask } from "../lib/render";
 import { refreshDataview } from "../lib/dataview";
 import { hydrate } from "../lib/embeds";
+import { minimalChange, withRecording } from "../lib/frontmatter";
 import { isBookmarked, toggleBookmark, useBookmarks } from "../lib/bookmarks";
 import { Editor, type EditorHandle } from "./Editor";
 import { TypeEditor } from "./TypeEditor";
@@ -1010,16 +1011,19 @@ export function NoteView(props: Props) {
             markdown: () => ytext.toString(),
             cursor: () => editor.current?.cursor() ?? 0,
             selection: () => editor.current?.selection() ?? { from: 0, to: 0 },
-            embed(link) {
+            attach(link) {
               const text = ytext.toString();
-              const line = `![[${link}]]`;
-              if (text.includes(line)) return;
-              // Under the properties, so it's the first thing in the note.
-              const fm = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/.exec(text);
-              const at = fm ? fm[0].length : 0;
-              const insert = `${line}\n\n`;
-              if (editor.current) editor.current.replaceRange(at, at, insert);
-              else ytext.insert(at, insert);
+              const next = withRecording(text, link);
+              const c = minimalChange(text, next);
+              if (!c) return;
+              // As a change to the text, so the cursor stays put: in the properties it would show
+              // them as YAML, with no player.
+              const apply = () => {
+                ytext.delete(c.from, c.to - c.from);
+                ytext.insert(c.from, c.insert);
+              };
+              if (ytext.doc) ytext.doc.transact(apply);
+              else apply();
             },
           }}
           onClose={() => setRecording(false)}
@@ -1093,3 +1097,4 @@ function TypeChip({ vaultId, noteId, type, readOnly }: { vaultId: number; noteId
     />
   );
 }
+

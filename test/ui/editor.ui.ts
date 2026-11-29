@@ -6419,7 +6419,7 @@ describe("Listen (F47)", () => {
     }
   });
 
-  test("Record with Kokoro (⋯ → Share & export): says what's needed with no helper; with one, the voice, a sample and the options, then the recording is saved to Listen/ and played from the top of the note; recording again replaces it", async () => {
+  test("Record with Kokoro (⋯ → Share & export): says what's needed with no helper; with one, the voice, a sample and the options, then the recording is saved to Listen/ and named in the note's properties, which play it; recording again replaces it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "do-notes-speak-ui-"));
     const was = { home: process.env.DO_NOTES_AGENT_HOME, config: process.env.DO_NOTES_AGENT_CONFIG };
     process.env.DO_NOTES_AGENT_HOME = dir;
@@ -6488,9 +6488,11 @@ describe("Listen (F47)", () => {
       const rec = seen().find((m) => m.t === "record");
       expect(rec).toMatchObject({ voice: "bf_emma", speed: 1.1, kbps: 64 });
       expect(rec.sentences.map((s: { text: string }) => s.text)).toEqual(["Kokoro test", "The quartz is ordered.", "The tiles are not."]);
-      // The player under the properties, saved in Listen/.
-      await until(async () => (await api(`/vaults/${vaultId}/notes/${n.id}`)).content.startsWith("---\nstatus: draft\n---\n![[Listen/Kokoro test.m4a]]\n\nThe quartz"));
-      await p.waitForSelector('audio[src*="Kokoro%20test.m4a"], audio[src*="Kokoro test.m4a"]');
+      // Saved in Listen/, and named in the properties, which play it; the text is as it was.
+      await until(async () => (await api(`/vaults/${vaultId}/notes/${n.id}`)).content.startsWith('---\nstatus: draft\nrecording: "[[Listen/Kokoro test.m4a]]"\n---\nThe quartz'));
+      // (Earlier tests may leave notes opening in the reading view.)
+      await p.click('.view-modes button[title="Live preview"]');
+      await p.waitForSelector('.prop-row[data-key="recording"] audio.prop-audio[src*="Kokoro%20test.m4a"]');
       const first = await p.evaluate(() => fetch(`/api/vaults/${location.pathname.split("/")[2]}/files?path=${encodeURIComponent("Listen/Kokoro test.m4a")}`).then((r) => r.text()));
       expect(first).toStartWith("fake m4a bf_emma 1.1 3 ");
 
@@ -6502,7 +6504,11 @@ describe("Listen (F47)", () => {
       await p.waitForSelector(".record-dialog", { hidden: true });
       await until(async () => (await p.evaluate(() => fetch(`/api/vaults/${location.pathname.split("/")[2]}/files?path=${encodeURIComponent("Listen/Kokoro test.m4a")}`, { cache: "no-store" }).then((r) => r.text()))) !== first);
       const content = (await api(`/vaults/${vaultId}/notes/${n.id}`)).content as string;
-      expect(content.split("![[Listen/Kokoro test.m4a]]").length).toBe(2);
+      expect(content.split("[[Listen/Kokoro test.m4a]]").length).toBe(2);
+      // The reading view plays it from the properties too.
+      await p.click('.view-modes button[title="Reading view"]');
+      await p.waitForSelector('table.properties tr.prop-audio-row audio[src*="Kokoro%20test.m4a"]');
+      await p.click('.view-modes button[title="Live preview"]');
       // No second file (asked from here, not the page, whose console would log the 404).
       expect((await fetch(`${BASE}/api/vaults/${vaultId}/files?path=${encodeURIComponent("Listen/Kokoro test 1.m4a")}`, { headers: { cookie } })).status).toBe(404);
       // The speaker isn't an agent: Settings names one agent, and says Kokoro is set up.

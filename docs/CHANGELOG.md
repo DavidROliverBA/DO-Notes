@@ -4,6 +4,12 @@ What's been finished, newest first, with the date and the release or commit. Wha
 [BACKLOG.md](BACKLOG.md); finished designs are in [design/](design/). Releases on GitHub carry the
 same notes.
 
+- **2026-11-29** — **A recording is a property of the note** (release v0.0.119; F47). Record
+  with Kokoro names the recording in the note's `recording` property
+  (`recording: "[[Listen/Title.m4a]]"`) instead of putting a player in its text; the properties
+  play it, in the editor and the reading view, and on a phone it stays in sight while they're
+  folded. Any property that is one link to an audio file plays the same way. Recording again over
+  an older note moves its player from the top of the text into the property.
 - **2026-11-29** — **Listen in Apple's voices, in the apps** (release v0.0.118; F47 step 2).
   In the iPhone and Mac apps, Listen speaks with Apple's own voices (AVSpeechSynthesizer), the
   ones Spoken Content uses, Premium and Enhanced first and novelty voices left out.

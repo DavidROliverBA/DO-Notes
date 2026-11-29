@@ -139,3 +139,18 @@ export function minimalChange(a: string, b: string): { from: number; to: number;
   }
   return { from: s, to: ea, insert: b.slice(s, eb) };
 }
+
+/**
+ * The note with its recording (F47) as its `recording` property, a link the properties play. A
+ * player an earlier recording put at the top of the note's text is taken out: it's in the
+ * properties now.
+ */
+export function withRecording(text: string, link: string): string {
+  const fm = /^(---\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/.exec(text);
+  let body = fm ? text.slice(fm[0].length) : text;
+  const embed = `![[${link}]]`;
+  if (body.startsWith(embed)) body = body.slice(embed.length).replace(/^[ \t]*(\r?\n)?(\r?\n)?/, "");
+  const value = `[[${link}]]`;
+  if (fm) return fm[1] + setProp(fm[2]!, "recording", value) + fm[3] + body;
+  return `---\n${setProp("", "recording", value)}\n---\n${body}`;
+}

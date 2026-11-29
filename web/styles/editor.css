@@ -312,6 +312,9 @@
   .cm-lp-props.folded .props-head {
     margin-bottom: 0;
   }
+  .cm-lp-props.folded > .prop-row.prop-audio-row {
+    display: flex;
+  }
 }
 .prop-row,
 .prop-add {
@@ -773,6 +776,12 @@
   display: none;
 }
 /* A recording embedded in a note (F47): a player across the text's width. */
+.prop-audio {
+  flex: 1;
+  min-width: 0;
+  max-width: 32rem;
+  height: 36px;
+}
 .cm-lp-audio {
   display: block;
   width: 100%;

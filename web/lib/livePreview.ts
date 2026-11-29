@@ -921,7 +921,7 @@ function blockDecorations(state: EditorState, cfg: BlockConfig, focused: boolean
           // Only its AI-XF id (F9): nothing to show. Source mode and Edit YAML still reach it.
           decos.push(Decoration.replace({ block: true }).range(node.from, node.to));
         } else if (yaml !== null && props) {
-          decos.push(Decoration.replace({ widget: new PropertiesWidget(yaml, state.readOnly, editYaml), block: true }).range(node.from, node.to));
+          decos.push(Decoration.replace({ widget: new PropertiesWidget(yaml, state.readOnly, editYaml, (path) => fileUrl(cfg.vaultId, path, notePath(cfg))), block: true }).range(node.from, node.to));
         } else {
           // YAML that doesn't parse to a map: show what renders, click to fix it as text.
           const html = renderMarkdown(src + "\n", cfg.vaultId, cfg.notes(), notePath(cfg));

@@ -47,6 +47,12 @@ const safeDecode = (s: string) => {
 /** Where an attachment in the vault is served from (src/api.ts, with nosniff and a sandboxing CSP).
  *  `from` is the path of the note the link is in: the server resolves `./` and `../` links
  *  against its folder, as published sites do (`resolveFile`, src/markdown.ts). */
+/** A property whose value is one link to an audio file (a recording, F47): played in place. */
+export function audioLink(v: unknown): string | null {
+  const m = typeof v === "string" ? /^\s*\[\[([^\]|#]+\.(?:mp3|m4a|wav|ogg))(?:\|[^\]]*)?\]\]\s*$/i.exec(v) : null;
+  return m ? m[1]!.trim() : null;
+}
+
 export function fileUrl(vaultId: number, path: string, from?: string) {
   return `/api/vaults/${vaultId}/files?path=${encodeURIComponent(path)}${from ? `&from=${encodeURIComponent(from)}` : ""}`;
 }
@@ -263,6 +269,9 @@ export function renderMarkdown(md: string, vaultId: number, notes: NoteSummary[]
     const rows = Object.entries(data)
       .filter(([k]) => k !== "id")
       .map(([k, v]) => {
+        const audio = audioLink(v);
+        const url = audio ? fileOf(audio) : null;
+        if (url) return `<tr class="prop-audio-row"><th>${esc(k)}</th><td><audio controls preload="metadata" src="${esc(url)}"></audio></td></tr>`;
         const val = Array.isArray(v) ? v.map((x) => `<span class="pill">${esc(String(x))}</span>`).join(" ") : esc(v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === "object" ? JSON.stringify(v) : String(v));
         return `<tr><th>${esc(k)}</th><td>${val}</td></tr>`;
       })

@@ -1,6 +1,7 @@
 // Record with Kokoro (F47), from ⋯ → Share & export: the note read by Kokoro, an open voice
 // model run by the agent helper on this Mac (web/lib/speaker.ts), saved with the note as an
-// .m4a in Listen/ and played from the top of the note. Recording again replaces it.
+// .m4a in Listen/, named in the note's `recording` property, where it plays. Recording again
+// replaces it.
 //
 // The options are the ones Kokoro has (a voice, a speed), what to read, and the file's size;
 // with an estimate of how long, how big and how long to make, from what was measured on a Mac
@@ -45,8 +46,8 @@ export interface RecordNote {
   markdown: () => string;
   cursor: () => number;
   selection: () => { from: number; to: number };
-  /** Put the player at the top of the note (under its properties), unless it's there already. */
-  embed: (link: string) => void;
+  /** Name the recording in the note's `recording` property, where its player is. */
+  attach: (link: string) => void;
 }
 
 type Phase = { kind: "connecting" } | { kind: "none"; why: NoSpeaker["kind"]; message: string } | { kind: "ready" } | { kind: "recording"; done: number; total: number } | { kind: "saving" };
@@ -104,7 +105,8 @@ export function RecordDialog({ note, onClose }: { note: RecordNote; onClose: () 
   const mb = (length * 60 * kbps) / 8 / 1000;
   const tooBig = mb > MAX_MB;
   const path = `Listen/${note.title.replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim() || "Recording"}.m4a`;
-  const already = md.includes(`![[${path}]]`);
+  // This note's recording: in its properties, or (made before v0.0.119) at the top of its text.
+  const already = md.includes(`[[${path}]]`);
 
   async function sample() {
     const s = speaker.current;
@@ -146,8 +148,8 @@ export function RecordDialog({ note, onClose }: { note: RecordNote; onClose: () 
       // In place of this note's own recording; a new name if another note has one by this name.
       if (already) form.append("replace", "true");
       const saved = await api<{ path: string }>(`/vaults/${note.vaultId}/files`, { form });
-      note.embed(saved.path);
-      toast(already ? "Recorded again: the player at the top has the new one" : "Recorded: the player is at the top of the note");
+      note.attach(saved.path);
+      toast(already ? "Recorded again: the player in the properties has the new one" : "Recorded: the player is in the note's properties");
       onClose();
     } catch (e) {
       job.current = null;

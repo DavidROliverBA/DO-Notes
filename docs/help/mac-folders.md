@@ -31,7 +31,7 @@ Either way:
 
 - **Renaming or moving** a file renames the note, and the other way round.
 - **Deleting** a file sends the note to Trash in DO Notes. Deleting a note in DO Notes moves its file to the folder's `.trash` folder, never deletes it.
-- **History, links, search, tasks and the graph** work as in any collection.
+- **History, links, search, tasks and boards** work as in any collection.
 
 ## Pause, change or stop
 

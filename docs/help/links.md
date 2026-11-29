@@ -23,6 +23,8 @@ After the note's name, type `#` to choose one of its headings: `[[Tomatoes#` lis
 
 `⌘`-click a link to follow it, or put the cursor in it and tap **Open ↗**. In Reading view, click it. To glance at a note without leaving this one, rest the pointer on the link for a moment: the start of the note (or of the heading, for `[[Note#Heading]]`) appears beside it. (On a laptop; not in the standalone file.)
 
+A link can say how this note relates to the other one: `(supports:: [[Survey]])`, or put the cursor in the link and tap **Kind…**. See *On the link, in the text* in [Types](types.md). (The standalone file shows the kind, but has no **Kind…** button: type it.)
+
 A link to a note that doesn't exist yet is shown faded. Follow it to make the note, and you can choose whether it's a plain note or one of your [types](types.md). The link works as soon as the note exists.
 
 Renaming a note updates every link to it. (In the standalone file, links aren't updated.)
@@ -52,7 +54,7 @@ that starts with `./` or `../` is read from the note's own folder, as on a publi
 in `Projects/Plan`, a picture at `./diagrams/01.png` is `Projects/diagrams/01.png`, and one at
 `../attachments/map.png` is `attachments/map.png`. Extra `../` stop at the top of the collection.
 The same holds everywhere a note is shown: editing, reading, a `cover:` picture, journal entries,
-the assistant's replies and cards on a board (from the board's own folder).
+an agent's replies and cards on a board (from the board's own folder).
 
 Embeds can go three deep, and a note that embeds itself is cut off rather than looping.
 
@@ -60,14 +62,16 @@ A link to a typed note on a line of its own shows as a **card**, with the note's
 
 ![An embedded section and a person's card](images/embeds.webp)
 
-## The graph
+## Related notes as a board
 
-The graph draws your notes and the links between them, with each type's icon and the property behind each link. See [The graph](graph.md). (App only.)
+To see a note with everything around it, choose **Related notes as a board** in its ⋯ menu (or ⌘K). The note goes in the middle of a new board; the notes it links to or names in a relationship go to its right, and the ones that link to it to its left, each joined by an arrow that says the kind of relationship. From there it's an ordinary [board](boards.md): move things, add notes, write beside them. To go a step further out, select any note's card and choose **Add related notes**. (App only.)
+
+This took the place of the graph view in November 2026.
 
 ## Saving web pages
 
 Save a page with the DO Notes Clipper (Safari or Chrome), from the iPhone's share sheet, or with ⌘K → **Save a web link**. It becomes a **Weblink** note in *Weblinks*: the page's title, summary and picture, then your **Notes**, then the **Article** itself, with its headings, tables and pictures, its author and date, and how long it takes to read. The clipper keeps the page as you see it, so articles you're signed in to are kept too; a link from the iPhone or ⌘K is fetched by DO Notes, so only public pages come with their article. A page that's mostly links, such as a news front page, is kept as a link only.
 
-**Review** (in the file panel, or `⌘K` → *Review saved articles*) brings saved articles back to remind you of them: the next day, then in three days, a week, two weeks, a month and longer, each time you press **Remembered**. **Again** shows it tomorrow, and **Stop** takes it out. Each card shows the article's summary and key points; **Quiz me** asks your assistant for a few questions on it, with the answers folded away. Up to ten new articles join each day, so a big import comes in gently. When each comes back is yours alone: someone else in the collection has their own review.
+**Review** (in the file panel, or `⌘K` → *Review saved articles*) brings saved articles back to remind you of them: the next day, then in three days, a week, two weeks, a month and longer, each time you press **Remembered**. **Again** shows it tomorrow, and **Stop** takes it out. Each card shows the article's summary and key points; **Quiz me** has your [agent](ai.md) ask you about it in the side panel, a question at a time. Up to ten new articles join each day, so a big import comes in gently. When each comes back is yours alone: someone else in the collection has their own review.
 
-The article is someone else's writing, so it's left off your [website](website.md) and shared links; your Notes still show. An assistant can [summarise each article](ai.md) as it's saved, and your Recall cards can be [brought in](ai.md) the same way.
+The article is someone else's writing, so it's left off your [website](website.md) and shared links; your Notes still show. An agent can [summarise an article](ai.md) when you ask (⋯ → **Add** → **Summarise article**), and your Recall cards can be [brought in](ai.md) the same way.

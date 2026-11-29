@@ -1,7 +1,8 @@
 // Review of saved articles (src/review.ts): the Weblinks with a saved article that are due today,
 // one at a time, with their summary and key points. Remembered brings one back later each time,
-// Again tomorrow, Stop never; Quiz me asks your assistant for questions to answer in your head.
+// Again tomorrow, Stop never; Quiz me hands the article to your agent in the side panel, which asks you about it.
 
+import { askAgent, REQUESTS } from "../lib/agentAsk";
 import { useEffect, useState } from "react";
 import { api, type Vault } from "../lib/api";
 import { navigate, noteUrl } from "../lib/router";
@@ -44,12 +45,11 @@ interface Props {
 export function ReviewPage(p: Props) {
   const [state, setState] = useState<Due | null>(null);
   const [at, setAt] = useState(0);
-  const [quiz, setQuiz] = useState<{ q: string; a: string }[] | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = () =>
     api<Due>(`/vaults/${p.vault.id}/review`).then(
-      (d) => (setState(d), setAt(0), setQuiz(null)),
+      (d) => (setState(d), setAt(0)),
       (e) => (toastError(e), setState({ cards: [], due: 0, newToday: 0, inReview: 0, waiting: 0 })),
     );
   useEffect(() => void load(), [p.vault.id]);
@@ -61,7 +61,6 @@ export function ReviewPage(p: Props) {
     try {
       await api(`/vaults/${p.vault.id}/review/${card.noteId}`, { body: { answer: a } });
       if (a === "stop") toast(`“${card.title}” won't come up for review again`);
-      setQuiz(null);
       setAt((i) => i + 1);
     } catch (e) {
       toastError(e);
@@ -69,17 +68,8 @@ export function ReviewPage(p: Props) {
       setBusy(false);
     }
   };
-  const askQuiz = async () => {
-    if (!card || busy) return;
-    setBusy(true);
-    try {
-      setQuiz((await api<{ questions: { q: string; a: string }[] }>(`/vaults/${p.vault.id}/review/${card.noteId}/quiz`, { body: {} })).questions);
-    } catch (e) {
-      toastError(e);
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Quiz me: the agent in the side panel reads the article and asks about it there.
+  const askQuiz = () => card && askAgent(REQUESTS.quiz(card.title));
   const open = () => {
     if (!card) return;
     navigate(noteUrl(p.vault.id, card.noteId));
@@ -130,20 +120,8 @@ export function ReviewPage(p: Props) {
                 ))}
               </ul>
             )}
-            {quiz && (
-              <ol className="review-quiz">
-                {quiz.map((x, i) => (
-                  <li key={i}>
-                    <details>
-                      <summary>{x.q}</summary>
-                      <p>{x.a}</p>
-                    </details>
-                  </li>
-                ))}
-              </ol>
-            )}
             <div className="review-actions">
-              <button className="quiet" onClick={() => void askQuiz()} disabled={busy || !!quiz}>
+              <button className="quiet" onClick={() => askQuiz()} disabled={busy}>
                 <Icon name="sparkle" size={16} /> Quiz me
               </button>
               <button className="quiet" onClick={open}>

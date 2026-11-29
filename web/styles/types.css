@@ -596,3 +596,111 @@
 .shortcuts {
   padding-bottom: 2px;
 }
+
+/* provenance in the properties panel: two menus side by side (F44) */
+.prop-pair { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+
+/* a note's trust level (F44): shown beside its type once it has been verified */
+.trust-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+  font-size: var(--text-small);
+  font-weight: 600;
+  line-height: 1.6;
+}
+.trust-chip[data-tier="machine-confirmed"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.trust-chip[data-tier="changed"] {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+.prop-verified { align-self: center; padding: 0 var(--space-2, 8px); color: var(--muted); font-size: var(--text-small); overflow-wrap: anywhere; }
+
+/* Check this collection (F44 step 4) */
+.check-group > p {
+  margin: 0 0 4px;
+}
+.check-list .link .icon {
+  vertical-align: -2px;
+}
+.check-others {
+  color: var(--muted);
+}
+.check-actions {
+  margin-top: 6px;
+  gap: 8px;
+}
+
+/* The Book page (F45 step 2): chapters in order, each with its facts */
+.book-run {
+  gap: 8px;
+  margin: 4px 0 12px;
+}
+.book-missing .row {
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: var(--text-ui);
+}
+.book-chapters li {
+  display: block;
+  padding: 8px 4px;
+}
+.book-chapters li.reading {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.book-chapter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.book-chapter-head .link {
+  font-weight: 600;
+}
+.book-chapter-head > button.quiet {
+  margin-left: auto;
+}
+.book-state {
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-small);
+  line-height: 1.6;
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+  color: var(--muted);
+}
+.book-state[data-state="current"] {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+.book-state[data-state="stale"] {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+.book-summary {
+  margin: 4px 0 0;
+}
+.book-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 4px 0 0;
+  font-size: var(--text-small);
+}
+.book-facts > div {
+  display: flex;
+  gap: 6px;
+}
+.book-facts dt {
+  color: var(--muted);
+}
+.book-facts dd {
+  margin: 0;
+}
+

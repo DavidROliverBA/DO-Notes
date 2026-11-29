@@ -26,6 +26,8 @@ export interface Vault {
   note_ids?: boolean;
   /** Its folders were turned into hub notes (F42 step 2): placed by relationships. */
   relationships?: boolean;
+  /** Set up for writing a book (F45): its genre and session limit. */
+  book?: unknown;
 }
 
 export async function listVaults(userId: number): Promise<Vault[]> {
@@ -36,6 +38,7 @@ export async function listVaults(userId: number): Promise<Vault[]> {
       (select g.repo from vault_git g where g.vault_id = v.id) as git_repo,
       (select f.root from vault_folder f where f.vault_id = v.id) as folder,
       v.aixf_ids as note_ids,
+      v.book,
       v.relationships_at is not null as relationships
     from vaults v join vault_members m on m.vault_id = v.id and m.user_id = ${userId}
     order by v.name`.then(async (list) => {

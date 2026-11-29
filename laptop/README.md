@@ -232,6 +232,17 @@ DO Notes has an MCP server at `/mcp`, so Claude Code and other agents can search
 
 An agent has your roles: it can't see collections you can't, and nothing it does deletes. Revoke the token in the same screen at any time.
 
+## An agent and Kokoro on your Mac
+
+To use an agent from DO Notes's side panel, or to record notes as audio with Kokoro, install the agent helper (Mac only, and it needs [Bun](https://bun.sh)):
+
+```bash
+./commonplace.sh helper            # the helper, for an agent in the side panel
+./commonplace.sh helper --kokoro   # and Kokoro, for Record with Kokoro (about 750 MB)
+```
+
+It fetches the helper from this kit's DO Notes, installs it to start when you log in, and shows a **pairing code**: type it in **Settings → Agents**. Run it again after `./commonplace.sh update` to update the helper. Settings → Agents shows the same thing as one line to paste, and says when the helper is out of date.
+
 ## Backups
 
 Your notes live in a container volume called `commonplace-laptop-data`. Back it up regularly, and always before an update.

@@ -77,7 +77,7 @@
 .board-preview rect.group { fill: none; stroke-dasharray: 12 8; }
 
 /* a group: a labelled frame behind its cards */
-.board-group { background: color-mix(in srgb, var(--card-c) 6%, transparent); border-style: dashed; overflow: visible; }
+.board-group { background: color-mix(in srgb, var(--card-c) 10%, transparent); border-style: dashed; overflow: visible; }
 .board-group-label {
   position: absolute;
   bottom: 100%;
@@ -85,12 +85,14 @@
   margin-bottom: 4px;
   padding: 2px 8px;
   border-radius: var(--radius-sm);
-  background: var(--bg3);
+  /* The label takes the group's colour, so a coloured group reads as one thing. */
+  background: color-mix(in srgb, var(--card-c) 22%, var(--bg3));
   color: var(--text);
   font-size: var(--text-title);
   font-weight: 600;
   white-space: nowrap;
 }
+.board-group-label.unnamed { color: var(--muted); font-weight: 400; }
 
 /* arrows */
 .board .react-flow__edge-path { stroke: var(--muted); stroke-width: 2; }
@@ -102,12 +104,17 @@
 .board-edge.board-c5 .react-flow__edge-path { stroke: var(--tc-cyan); }
 .board-edge.board-c6 .react-flow__edge-path { stroke: var(--tc-purple); }
 .board-edge.board-custom .react-flow__edge-path { stroke: var(--card-c); }
+.board-edge.dashed .react-flow__edge-path { stroke-dasharray: 9 7; }
+.board-edge.dotted .react-flow__edge-path { stroke-dasharray: 1 7; stroke-linecap: round; }
 .board .react-flow__edge-textbg { fill: var(--bg2); }
 .board .react-flow__edge-text { fill: var(--text); font-size: var(--text-ui-sm); }
 .board .react-flow__arrowhead polyline { stroke: var(--muted); fill: var(--muted); }
 
 /* the handles you draw arrows from, and the resize corners */
-.board .react-flow__handle { width: 12px; height: 12px; border: 2px solid var(--bg); background: var(--accent); opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.board-shell { position: relative; width: 100%; height: 100%; }
+.board .react-flow__handle { width: 14px; height: 14px; border: 2px solid var(--bg); background: var(--accent); opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+/* A bigger area to take hold of than the dot itself, reaching out from the card more than in. */
+.board .react-flow__handle::after { content: ""; position: absolute; inset: -9px; border-radius: 50%; }
 .board .react-flow__node:hover .react-flow__handle,
 .board .react-flow__node.selected .react-flow__handle { opacity: 1; }
 .board .board-resize.handle { width: 10px; height: 10px; border: 2px solid var(--bg); border-radius: var(--radius-xs); background: var(--accent); }
@@ -146,3 +153,152 @@
   .board .react-flow__node.selected .react-flow__handle { opacity: 1; }
   .board .board-resize.handle { width: 16px; height: 16px; }
 }
+
+/* F43: fold a card to its title, write a note on its card, smart guides. */
+.board-note-head { padding: 0; gap: 0; cursor: default; }
+.board-note-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 8px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-note-open:hover { color: var(--accent); }
+.board-fold {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  min-height: 28px;
+  align-self: stretch;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.board-fold:hover { color: var(--accent); }
+.board-fold svg { transition: transform var(--dur-fast) var(--ease); }
+.board-fold.open svg { transform: rotate(90deg); }
+.board-card.folded .board-card-head { border-bottom: 0; flex: 1; }
+.board-fold-title { padding: 0; gap: 0; cursor: default; }
+.board-fold-text { flex: 1; min-width: 0; padding: 8px 12px 8px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-note-edit { flex: 1; min-height: 0; display: flex; flex-direction: column; cursor: text; }
+.board-note-edit .cm-editor { flex: 1; min-height: 0; }
+.board-note-edit .cm-scroller { overflow: auto; }
+.board-note-edit .cm-content { padding: 8px 12px; }
+.board-guide { position: absolute; border-left: 1px dashed var(--accent); border-top: 1px dashed var(--accent); pointer-events: none; z-index: 1000; }
+.board-toolbar .icon-btn.on { color: var(--accent); }
+/* A card is too narrow for the editor's block handle (+ and the grip in the margin). */
+.board-note-edit .cm-block-handle { display: none; }
+
+/* A note open beside the board (web/components/Beside.tsx, F43 step 3). */
+.beside-split { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.beside-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.beside-main > * { flex: 1; min-height: 0; }
+.beside-note { display: flex; flex-direction: column; flex: none; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+.beside-note > .note-view { flex: 1; }
+.beside-bar { position: relative; flex: none; width: 1px; background: var(--line); cursor: col-resize; touch-action: none; z-index: 1; }
+/* A wider place to grab than the line that shows. */
+.beside-bar::before { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; width: 9px; }
+.beside-bar:hover,
+.beside-bar:focus-visible,
+.beside-bar.dragging { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); outline: none; }
+/* The card whose note is open beside the board. */
+.board-card.beside { --card-c: var(--accent); }
+
+/* A note card's type, tags and properties (F43 step 4). */
+.board-details { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 12px; border-top: 1px solid var(--line); font-size: var(--text-ui-sm); }
+.board-chip { padding: 1px 8px; border-radius: var(--radius-pill); background: var(--bg3); color: var(--muted); white-space: nowrap; }
+.board-chip.type { background: var(--accent-soft); color: var(--text); }
+.board-prop { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The card library (F43 step 7): a panel down the board's right side. */
+.board-library {
+  position: absolute;
+  /* Under the toolbar, which holds the button that closes it. */
+  top: 60px;
+  right: 8px;
+  bottom: 8px;
+  width: min(300px, calc(100% - 16px));
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.board-library header { display: flex; align-items: center; justify-content: space-between; }
+.board-library h2 { margin: 0; font-size: var(--text-ui); }
+.board-library input[type="search"] { width: 100%; font-size: var(--text-ui); }
+.board-library-count { margin: 0; }
+.board-library ul { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; min-height: 0; }
+.board-library li { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); }
+.board-library li[draggable="true"] { cursor: grab; }
+.board-library-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-size: var(--text-ui);
+  color: inherit;
+}
+.board-library-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-library-folder { margin-left: auto; padding-left: 6px; color: var(--faint); font-size: var(--text-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.board-library li.on .board-library-title { color: var(--muted); }
+.board-library-on { display: inline-flex; padding: 0 7px; color: var(--accent); }
+
+/* A PDF on the board, and the card a highlight from it becomes (F43 step 7). */
+.board-pdf-text { cursor: text; user-select: text; -webkit-user-select: text; }
+.board-pdf-text section + section { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.board-pdf-text h4 { margin: 0 0 4px; font-size: var(--text-small); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.board-pdf-text p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.board-highlight-make {
+  margin-left: auto;
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+/* Shapes (F43 step 7): a text card drawn as a rounded box, an ellipse or a diamond, its words in
+   the middle. The frame and fill keep the card's colour. */
+.board-shape .board-body { display: flex; flex-direction: column; justify-content: center; text-align: center; overflow: hidden; }
+.board-shape .board-text-edit { text-align: center; }
+.board-shape-rounded { border-radius: calc(var(--radius-lg) * 2); }
+.board-shape-ellipse { border-radius: 50%; }
+.board-shape-ellipse .board-body { padding: 12% 16%; }
+/* A diamond can't have a border of its own (clipping would cut it), so it is two diamonds: the
+   frame's colour, and the fill a little inside it. */
+.board-shape-diamond { position: relative; border: 0; border-radius: 0; background: var(--card-c); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); isolation: isolate; }
+.board-shape-diamond::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  z-index: -1;
+  background: color-mix(in srgb, var(--card-c) 8%, var(--bg));
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+.board-shape-diamond .board-body { padding: 22% 24%; }
+.board-shape-diamond.selected { box-shadow: none; filter: drop-shadow(0 0 0 var(--accent)) drop-shadow(0 0 3px var(--accent)); }

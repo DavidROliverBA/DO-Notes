@@ -15,17 +15,19 @@ import { Modal } from "../ui/Modal";
 export function HelpHost() {
   const open = useHelp();
   if (!open) return null;
-  return <Help initial={open} />;
+  return <Help asked={open} />;
 }
 
-function Help({ initial }: { initial: string }) {
+function Help({ asked }: { asked: { page: string } }) {
+  const initial = asked.page;
   const narrow = useNarrow();
   // The guided tour, where the app has one (not the standalone file).
   const tour = helpTour;
   // On a phone, opening the help at its start shows the list of topics.
   const [page, setPage] = useState<string | null>(narrow && initial === "index" ? null : initial);
-  // Asked for again while open (the Mac app's Help menu): go to that page, the start included.
-  useEffect(() => setPage(narrow && initial === "index" ? null : initial), [initial]);
+  // Asked for again while open (the Mac app's Help menu): go to that page, the start included,
+  // and the same page as last time included (each asking is a new object).
+  useEffect(() => setPage(narrow && initial === "index" ? null : initial), [asked]);
   const shown = HELP_PAGES.find((p) => p.id === page) ?? (narrow ? null : HELP_PAGES[0]!);
 
   const body = useRef<HTMLDivElement>(null);

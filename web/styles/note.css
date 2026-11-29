@@ -254,3 +254,113 @@
 .note-view .preview img:not(a img, .link-card img, .web-card img) {
   cursor: zoom-in;
 }
+
+/* Listen (F47): the player bar under the note being read, and the sentence being said. */
+.listen-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--bg2);
+}
+.format-bar.only-touch ~ .listen-bar,
+.listen-bar:has(~ .format-bar.only-touch) {
+  padding-bottom: 6px;
+}
+.listen-bar .listen-play {
+  color: var(--accent);
+}
+.listen-bar select {
+  max-width: 14rem;
+  font-size: var(--text-ui-sm);
+}
+.listen-bar select.listen-speed {
+  width: 5rem;
+}
+.listen-bar .listen-where {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.listen-bar .listen-tip {
+  max-width: 16rem;
+}
+.listen-btn.on {
+  color: var(--accent);
+}
+.cm-spoken {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: var(--radius-sm);
+}
+::highlight(cp-spoken) {
+  background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+/* A phone: one row (how far it has got is left out), and the floating buttons step aside while
+   the bar is there, rather than sit on it. */
+@media (max-width: 640px) {
+  .listen-bar {
+    flex-wrap: nowrap;
+    gap: 2px;
+  }
+  .listen-bar .listen-tip,
+  .listen-bar .listen-where {
+    display: none;
+  }
+  .listen-bar select.listen-voice {
+    min-width: 0;
+    flex: 1;
+    max-width: none;
+  }
+  .listen-bar .icon-btn:last-child {
+    margin-left: auto;
+  }
+  .app:has(.listen-bar) .fab {
+    display: none;
+  }
+}
+
+/* Record with Kokoro (F47): the dialog's options in two columns, its progress. */
+.record-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px 14px;
+  align-items: start;
+}
+.record-grid > label,
+.record-grid > span {
+  padding-top: 6px;
+  color: var(--muted);
+  font-size: var(--text-ui-sm);
+}
+.record-grid .row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.record-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.record-choices label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.record-estimate {
+  margin: 14px 0 0;
+}
+.record-progress {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 10px;
+}
+.record-progress progress {
+  flex: 1;
+}
+.record-grid select {
+  justify-self: start;
+  width: auto;
+}

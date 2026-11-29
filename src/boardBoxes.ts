@@ -313,5 +313,7 @@ export async function undoBoards(vaultId: number, id: number, userId: number): P
 export async function undoAny(vaultId: number, id: number, userId: number) {
   const [rp] = await sql`select kind from restore_points where id = ${id} and vault_id = ${vaultId}`;
   if (!rp) throw new HttpError(404, "That can't be undone any more");
+  if (rp.kind === "knowledge") return (await import("./knowledge")).undoKnowledge(vaultId, id, userId);
+  if (rp.kind === "boxboards") return (await import("./boxBoards")).undoBoxBoards(vaultId, id, userId);
   return rp.kind === "boards" ? undoBoards(vaultId, id, userId) : undoRestorePoint(vaultId, id, userId);
 }

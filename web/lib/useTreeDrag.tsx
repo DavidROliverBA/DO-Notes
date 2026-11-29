@@ -99,7 +99,10 @@ export function useTreeDrag(opts: { enabled: boolean; onDrop: (item: DragItem, f
         // The click that follows pointerup would otherwise open the dragged note or fold the folder.
         suppressClick.current = true;
         setTimeout(() => (suppressClick.current = false), 50);
-        if (folder !== null) optsRef.current.onDrop(p.item, folder, { alt: e.altKey });
+        // Let go over an open board (F43): the note becomes a card there (web/components/Board.tsx).
+        const board = p.item.kind === "note" ? document.elementFromPoint(e.clientX, e.clientY)?.closest(".board") : null;
+        if (board) board.dispatchEvent(new CustomEvent("cp-board-drop", { detail: { path: p.item.path, x: e.clientX, y: e.clientY } }));
+        else if (folder !== null) optsRef.current.onDrop(p.item, folder, { alt: e.altKey });
       }
       cleanup();
     }

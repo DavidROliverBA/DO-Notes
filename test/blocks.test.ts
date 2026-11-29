@@ -5,10 +5,18 @@
 import { describe, expect, test } from "bun:test";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { blockAt, duplicateBlock, moveBlock, removalRange, turnInto } from "../web/lib/blocks";
 
-const state = (doc: string) => EditorState.create({ doc, extensions: [yamlFrontmatter({ content: markdown({ base: markdownLanguage }) })] });
+// Parsed in full before the test asks about it. The editor gives a parse 200 ms and works with
+// what it has (web/lib/blocks.ts); on a busy machine that can be part of the tree, which made
+// these tests fail now and then.
+const state = (doc: string) => {
+  const s = EditorState.create({ doc, extensions: [yamlFrontmatter({ content: markdown({ base: markdownLanguage }) })] });
+  ensureSyntaxTree(s, s.doc.length, 30_000);
+  return s;
+};
 const at = (s: EditorState, text: string) => blockAt(s, s.doc.toString().indexOf(text))!;
 const apply = (s: EditorState, changes: any) => s.update({ changes }).state.doc.toString();
 const slice = (s: EditorState, b: { from: number; to: number }) => s.sliceDoc(b.from, b.to);

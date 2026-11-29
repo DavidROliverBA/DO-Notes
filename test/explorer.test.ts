@@ -73,6 +73,13 @@ describe("the explorer (F42)", () => {
     expect(x.children.get(1)?.[0]?.ids).toEqual([2]);
   });
 
+  test("boards have a lens of their own and aren't loose notes (F43)", () => {
+    const x = buildExplorer([...notes, { id: 12, title: "Ideas", path: "Ideas.canvas" }, { id: 13, title: "Plan", path: "Boards/Plan.canvas" }], [], core);
+    expect(x.boards).toEqual([12, 13]);
+    expect(x.loose).not.toContain(12);
+    expect(x.loose).not.toContain(13);
+  });
+
   test("the Relationships note can say how its kinds nest", () => {
     const own = parseRelationships("| Relationship | Other direction | Meaning | Nests |\n| --- | --- | --- | --- |\n| Owns | Owned by | Has it | reversed |\n| Sibling of | — | Same parents | |\n| Funds | Funded by | Pays for | no |\n");
     expect(own.map((k) => nestsHow(k))).toEqual(["reversed", "no", "no"]);

@@ -24,6 +24,8 @@ import { codeBlockHtml } from "./codeHighlight";
 import { countWords, extractLinks, extractTags, findWikiLinks, headings, isAttachmentPath, maskCode, normalisePath, parseFrontmatter, plainInline, readingMinutes, resolveFile, sectionRange, SITE_SETTINGS } from "./markdown";
 import { STATUS_RE, statusColour, TOC_RE, tocHtml } from "./blocks";
 import { listNotes } from "./notes";
+import { canvasLinks, isCanvasPath, parseCanvas } from "./canvas";
+import { boardFiles, renderBoard } from "./publishBoard";
 import { assertRoom } from "./storage";
 import { mediumHeadingMap, PICTURE } from "./medium";
 import { inlineQuery, type PageData, readPage, runInline, runQuery, Vault } from "./dataview";
@@ -100,8 +102,11 @@ async function choose(vaultId: number, s: SiteSettings): Promise<{ pages: Chosen
   return { pages: chosen.filter((r) => !r.held), held: chosen.filter((r) => r.held).map((r) => r.path) };
 }
 
-/** "Projects/Plan.md" → "Projects/Plan": the page's address under the site. */
-const pagePath = (notePath: string) => notePath.replace(/\.md$/i, "");
+/** "Projects/Plan.md" → "Projects/Plan": the page's address under the site. A board
+ *  ("Projects/Map.canvas") has one too (F43 step 7). */
+const pagePath = (notePath: string) => notePath.replace(/\.(md|canvas)$/i, "");
+/** Notes before boards, so where a note and a board share a name the page is the note's. */
+const notesFirst = (pages: Chosen[]) => [...pages.filter((n) => !isCanvasPath(n.path)), ...pages.filter((n) => isCanvasPath(n.path))];
 
 const safeDecode = (s: string) => {
   try {
@@ -145,6 +150,14 @@ const EXTERNAL = /^([a-z][a-z0-9+.-]*:|\/\/)/i;
 
 /** Every vault file a note's visible text shows or links to. */
 function fileRefs(files: string[], notePath: string, md: string): string[] {
+  // A board shows the pictures and files on its cards, and whatever its text cards show.
+  if (isCanvasPath(notePath)) {
+    const c = parseCanvas(md);
+    if (!c) return [];
+    const onCards = boardFiles(c).map((t) => resolveFile(files, notePath, t)).filter((f): f is string => !!f);
+    const inText = c.nodes.filter((n) => n.type === "text" && typeof n.text === "string").flatMap((n) => fileRefs(files, notePath.replace(/\.canvas$/i, ".md"), n.text as string));
+    return [...onCards, ...inText];
+  }
   const body = stripHidden(parseFrontmatter(md).body);
   const out: string[] = [];
   for (const l of findWikiLinks(body)) if (isAttachmentPath(l.target)) out.push(l.target);
@@ -550,6 +563,30 @@ function renderNote(note: Chosen, from: string, c: RenderCtx, depth = 0, toc?: T
   return marked.parse(body, { async: false }) as string;
 }
 
+/** A page's contents: a note's text, or a board drawn (src/publishBoard.ts). On a board, a
+ *  note's card shows the note when it's published too, with its title a link to its page; a
+ *  note that isn't published is a card that says so, without its name. */
+function renderPage(n: Chosen, from: string, c: RenderCtx, toc?: TocEntry[]): string {
+  if (!isCanvasPath(n.path)) return renderNote(n, from, c, 0, toc);
+  const canvas = parseCanvas(n.content);
+  if (!canvas) return `<p class="site-board-empty">This board can't be shown.</p>`;
+  const root = rootFrom(from);
+  const asNote = n.path.replace(/\.canvas$/i, ".md"); // so links and files on its cards resolve from its folder
+  return renderBoard(canvas, {
+    note: (path) => {
+      const hit = c.all.find((x) => x.path.toLowerCase() === path.toLowerCase());
+      const pub = hit && c.published.get(hit.id);
+      if (!pub) return null; // not on the site: not even its name
+      return { title: pub.title, href: root + encodePath(pagePath(pub.path)), ...(isCanvasPath(pub.path) ? {} : { html: renderNote(pub, from, c, 1) }) };
+    },
+    file: (path) => {
+      const f = resolveFile(c.files, n.path, path);
+      return f ? root + encodePath(f) : null;
+    },
+    text: (md) => renderNote({ ...n, path: asNote, content: md }, from, c, 1),
+  });
+}
+
 // ── publish, state, take down ─────────────────────────────────────────────────────────────
 
 interface Plan {
@@ -574,7 +611,9 @@ function backlinkMap(pages: Chosen[], all: RenderCtx["all"]): Map<number, Chosen
   const byId = new Map(pages.map((n) => [n.id, n]));
   const out = new Map<number, Chosen[]>();
   for (const n of pages) {
-    for (const t of extractLinks(stripHidden(parseFrontmatter(n.content).body))) {
+    // A board links to the notes on its cards (so each lists the board under what links to it).
+    const board = isCanvasPath(n.path) ? parseCanvas(n.content) : null;
+    for (const t of board ? canvasLinks(board) : extractLinks(stripHidden(parseFrontmatter(n.content).body))) {
       const hit = resolveLocal(all, t);
       const to = hit && byId.get(hit.id);
       if (!to || to.id === n.id) continue;
@@ -599,6 +638,9 @@ async function parentPages(vaultId: number, pages: Chosen[]): Promise<Map<number
 }
 
 function pageMeta(n: Chosen, backlinks: Map<number, Chosen[]>, parents?: Map<number, string>): PageMeta {
+  // A board has no tags, and its words aren't an article's to count.
+  if (isCanvasPath(n.path))
+    return { backlinks: (backlinks.get(n.id) ?? []).map((b) => ({ path: pagePath(b.path), title: b.title })).sort((a, b) => a.title.localeCompare(b.title)), updated: new Date(n.updated_at).toISOString() };
   const { raw, body } = parseFrontmatter(n.content);
   const shown = stripHidden(body);
   const fm = raw ? `---\n${raw}\n---\n` : "";
@@ -631,9 +673,9 @@ export async function publish(vaultId: number, user: User, offset = 0, tz?: stri
   };
   const backlinks = backlinkMap(p.pages, ctx.all);
   const parents = await parentPages(vaultId, p.pages);
-  const rows = p.pages.map((n) => {
+  const rows = notesFirst(p.pages).map((n) => {
     const toc: TocEntry[] = [];
-    const html = renderNote(n, pagePath(n.path), ctx, 0, toc);
+    const html = renderPage(n, pagePath(n.path), ctx, toc);
     return { vault_id: vaultId, path: pagePath(n.path), note_path: n.path, title: n.title, html, source_md5: n.md5, meta: sql.json({ ...pageMeta(n, backlinks, parents), toc } as any) };
   });
   const [{ bytes }] = (await sql`select coalesce(sum(size), 0)::float8 as bytes from attachments where vault_id = ${vaultId} and path = any(${p.files})`) as unknown as [{ bytes: number }];
@@ -999,7 +1041,7 @@ export async function previewSite(vaultId: number, req: Request): Promise<Respon
   };
   const backlinks = backlinkMap(p.pages, ctx.all);
   const parents = await parentPages(vaultId, p.pages);
-  const byPath = new Map(p.pages.map((n) => [pagePath(n.path), n]));
+  const byPath = new Map([...notesFirst(p.pages)].reverse().map((n) => [pagePath(n.path), n])); // a note wins a name it shares with a board
   const view: SiteView = {
     base,
     title: p.settings.title || vault!.name,
@@ -1010,7 +1052,7 @@ export async function previewSite(vaultId: number, req: Request): Promise<Respon
       const n = byPath.get(path);
       if (!n) return null;
       const toc: TocEntry[] = [];
-      const html = renderNote(n, path, ctx, 0, toc);
+      const html = renderPage(n, path, ctx, toc);
       return { path, title: n.title, html, meta: { ...pageMeta(n, backlinks, parents), toc } };
     },
     file: async (path) => (p.files.includes(path) ? (((await sql`select mime, data from attachments where vault_id = ${vaultId} and path = ${path}`)[0] as { mime: string; data: Uint8Array } | undefined) ?? null) : null),

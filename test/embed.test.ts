@@ -2,7 +2,7 @@
 // needed.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { DIMS, embedTexts, providerName } from "../src/embed";
+import { DIMS, QUERY_RETRY_AFTER_MS, embedQuery, embedTexts, providerName, resetQueryEmbedding } from "../src/embed";
 import { settings } from "../src/settings";
 import { startFakeAi } from "./fakeAi";
 
@@ -30,5 +30,27 @@ describe("relaxAI embeddings", () => {
   test("without a key it says which one it needs", async () => {
     Object.assign(settings, { embeddingProvider: "relaxai", relaxApiKey: "" });
     await expect(embedTexts(["x"], "query")).rejects.toThrow("needs RELAX_API_KEY");
+  });
+
+  test("a search gives a provider that doesn't answer a short wait, then leaves it alone for a minute", async () => {
+    // A server that takes the request and never replies, as the live provider did on 2026-11-21.
+    let calls = 0;
+    const silent = Bun.serve({ port: 3194, fetch: () => (calls++, new Promise<Response>(() => {})) });
+    try {
+      Object.assign(settings, { embeddingProvider: "relaxai", relaxApiKey: "fake-relax", relaxBaseUrl: `http://localhost:${silent.port}/v1` });
+      resetQueryEmbedding();
+      const started = Date.now();
+      await expect(embedQuery("boiler", { timeoutMs: 200, now: 1_000 })).rejects.toThrow();
+      expect(Date.now() - started).toBeLessThan(2_000);
+      // Within the minute it isn't asked again: null means "keywords only", straight away.
+      expect(await embedQuery("boiler", { timeoutMs: 200, now: 1_000 + QUERY_RETRY_AFTER_MS - 1 })).toBeNull();
+      expect(calls).toBe(1);
+      // After the minute it is tried again.
+      await expect(embedQuery("boiler", { timeoutMs: 200, now: 1_000 + QUERY_RETRY_AFTER_MS })).rejects.toThrow();
+      expect(calls).toBe(2);
+    } finally {
+      resetQueryEmbedding();
+      silent.stop(true);
+    }
   });
 });

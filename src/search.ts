@@ -1,10 +1,11 @@
 // Hybrid search: Postgres full-text (title-weighted) + pgvector cosine over note chunks, fused
 // with Reciprocal Rank Fusion so neither score scale dominates. Supports `tag:x` (or `#x`) and
 // `path:x` filters inline in the query. If embeddings are disabled or the provider fails, it
-// degrades to keyword-only rather than erroring.
+// degrades to keyword-only rather than erroring, and a slow provider is given four seconds, not
+// a minute, then left alone for a minute (embedQuery).
 
 import { sql } from "./db";
-import { embedTexts, providerName, semanticEnabled, toVector } from "./embed";
+import { embedQuery, providerName, semanticEnabled, toVector } from "./embed";
 import { settings } from "./settings";
 
 export interface SearchHit {
@@ -115,7 +116,8 @@ export async function search(vaultId: number, q: string, limit = 30): Promise<{ 
   let usedSemantic = false;
   if (semanticEnabled()) {
     try {
-      const [v] = await embedTexts([text], "query");
+      // Null while the provider is being left alone after a failure: keywords only, no wait.
+      const v = await embedQuery(text);
       if (v?.length) {
         usedSemantic = true;
         semantic = await sql`

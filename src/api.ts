@@ -4,12 +4,17 @@
 // `vaultCtx(ctx, role)`: any write needs at least "editor", and a non-member gets 404, never 403.
 
 import * as assistantSetup from "./assistantSetup";
+import * as book from "./book";
+import * as bookBoards from "./bookBoards";
+import * as bookFacts from "./bookFacts";
 import { remindersFor, setReminderSettings } from "./reminders";
 import * as panel from "./outsidePanel";
 import * as shareLink from "./shareLink";
 import * as notifications from "./notifications";
 import * as comments from "./comments";
 import { isCanvasPath } from "./canvas";
+import { pdfPages } from "./fileText";
+import { setLinkKind } from "./inlineKinds";
 import { resolveFile } from "./markdown";
 import { boardsFor } from "./boards";
 import { assignIds, exportBundle, missingIds } from "./aixf";
@@ -17,19 +22,23 @@ import type { Server } from "bun";
 import { z } from "zod";
 import * as auth from "./auth";
 import { HttpError, requireUser, type User } from "./auth";
-import { ChatRequest, chatResponse } from "./ai";
-import * as assistants from "./assistants";
 import * as git from "./git";
 import * as gitAuto from "./gitAuto";
 import * as graph from "./graph";
 import { convertToHubs, listRestorePoints, previewHubs } from "./hubs";
 import { convertBoards, previewBoards, undoAny } from "./boardBoxes";
-import { getLayout, setLayout } from "./map";
-import * as web from "./web";
+import { boardForBox, convertBoxes, previewBoxBoards } from "./boxBoards";
+import { relatedBoard } from "./relatedBoard";
+import { addKnowledge, previewKnowledge } from "./knowledge";
+import { checkCollection } from "./collectionCheck";
+import { linkTo, markVerified, unmarkVerified } from "./knowledgeAssist";
+import { humanActor } from "./trust";
+import { getLayout, selections, setLayout, setSelection } from "./map";
 import * as github from "./github";
 import * as captureTokens from "./capture";
 import { mcpRoute } from "./mcp";
 import * as oauth from "./oauth";
+import { join } from "node:path";
 import * as connections from "./connections";
 import * as passkeys from "./passkeys";
 import * as twoStep from "./twoStep";
@@ -53,7 +62,6 @@ import { backlinksWithProperty, dayActivity, listTypes, relationsFrom, renameTyp
 import { addKinds, vaultKinds } from "./relationshipIndex";
 import { PROP_KINDS, TYPE_COLOURS } from "./types";
 import { linkCard, saveWeblink } from "./weblinks";
-import { setSummarySettings, summarise, summarySettings } from "./summaries";
 import * as recallImport from "./recallImport";
 import * as review from "./review";
 import { bookmarks, linkMention, removeSearch, savedSearches, saveSearch, setBookmark, setTask, unlinkedMentions, vaultTasks } from "./vaultViews";
@@ -74,6 +82,9 @@ const json = (data: unknown, init?: ResponseInit) => Response.json(data, init);
 /** `tokenOnly`: the handler signs in by its bearer token alone, never the session cookie, so a
  *  request from another origin (the web clipper's extension, F37) can't ride on someone's cookie
  *  and needn't be same-origin. */
+/** What /agent-helper/ serves, and as what. */
+const HELPER_FILES: Record<string, string> = { "install.sh": "text/x-shellscript", "do-notes-agent.ts": "text/plain", "do-notes-speak.ts": "text/plain" };
+
 function route(fn: Handler, opts: { tokenOnly?: boolean } = {}) {
   return async (req: Request & { params: Params }, server: Server<any>) => {
     try {
@@ -135,16 +146,6 @@ async function requireAdmin(req: Request): Promise<User> {
 
 const Credentials = z.object({ email: z.string().max(320), password: z.string().max(1024) });
 const Role = z.enum(["owner", "editor", "viewer"]);
-const AssistantDraft = z.object({
-  name: z.string().max(30),
-  provider: z.enum(["anthropic", "openai", "relaxai", "compatible", "apple"]),
-  baseUrl: z.string().max(500).optional(),
-  model: z.string().max(200).optional(),
-  apiKey: z.string().max(1000),
-  price: z.object({ in: z.number(), out: z.number() }).nullable().optional(),
-  dailyCap: z.number().nullable().optional(),
-  web: z.boolean().optional(),
-});
 
 /** The library's name: what an admin called it (Settings → Admin), or the first admin's first
  *  name ("David's Library"), or Commonplace before anyone has signed up. */
@@ -178,7 +179,8 @@ export const apiRoutes = {
         setupTokenRequired: n === 0 && !!settings.setupToken,
         allowSignup: settings.allowSignup || n === 0,
         search: { semantic: semanticEnabled(), provider: providerName() },
-        ai: { available: secretsAvailable() },
+        // F46: where the page looks for the agent helper on the person's own Mac.
+        agentHelperPort: settings.agentHelperPort,
         // F22: this server can keep collections in folders on the Mac (the laptop kit).
         folders: user ? await folders.available() : false,
         // Admins are told when the database is getting full (N9, src/storage.ts).
@@ -291,15 +293,6 @@ export const apiRoutes = {
       return notifications.list(user.id);
     }),
   },
-  // Summaries of saved articles (src/summaries.ts): which assistant writes them as articles are saved.
-  "/api/me/summaries": {
-    GET: route(async ({ req }) => summarySettings((await requireUser(req)).id)),
-    PUT: route(async ({ req }) => {
-      const user = await requireUser(req);
-      const b = await body(req, z.object({ assistantId: z.number().int().positive().nullable() }));
-      return setSummarySettings(user.id, b);
-    }),
-  },
   "/api/me/recall-import": {
     GET: route(async ({ req }) => recallImport.importStatus((await requireUser(req)).id)),
   },
@@ -401,6 +394,15 @@ export const apiRoutes = {
       return tokens.createToken(user, b);
     }),
   },
+  // A token for an agent on the person's Mac, for one collection, for some hours (F46 step 3),
+  // with the address of this server's MCP endpoint to give the agent.
+  "/api/vaults/:v/agent-token": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "viewer");
+      const made = await tokens.createAgentToken(user, vaultId);
+      return { ...made, url: `${oauth.origin(ctx.req)}/mcp` };
+    }),
+  },
   "/api/me/tokens/:id": {
     DELETE: route(async ({ req }) => {
       const user = await requireUser(req);
@@ -421,21 +423,6 @@ export const apiRoutes = {
       const b = await body(req, z.object({ request: z.record(z.string(), z.string().max(4000)), allow: z.boolean(), readOnly: z.boolean().default(false) }));
       return { redirect: await oauth.decide(req, user, b.request, b.allow, b.readOnly) };
     }),
-  },
-  // Bring your own AI (src/assistants.ts, src/ai.ts). Keys are write-only from here on.
-  "/api/me/assistants": {
-    GET: route(async ({ req }) => assistants.listAssistants((await requireUser(req)).id)),
-    POST: route(async ({ req }) => assistants.createAssistant(await requireUser(req), await body(req, AssistantDraft))),
-  },
-  // The assistant's web search (src/web.ts): each person's own Brave Search key, write-only.
-  "/api/me/web-search": {
-    GET: route(async ({ req }) => ({ available: secretsAvailable(), connection: await web.connection((await requireUser(req)).id) })),
-    PUT: route(async ({ req }) => {
-      const user = await requireUser(req);
-      if (!secretsAvailable()) throw new HttpError(503, "This server can't store keys yet: an admin needs to set SECRETS_KEY");
-      return web.connect(user.id, (await body(req, z.object({ key: z.string().max(300) }))).key);
-    }),
-    DELETE: route(async ({ req }) => web.disconnect((await requireUser(req)).id)),
   },
   // Connections (F33, src/connections.ts): each person's read-only connections to services that
   // meet the bar, for the in-app assistant. Presets (Longview, Recall) fill in what's known.
@@ -532,24 +519,16 @@ export const apiRoutes = {
       return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     }),
   },
-  "/api/me/assistants/test": {
-    POST: route(async ({ req }) => {
-      const user = await requireUser(req);
-      const b = await body(req, z.object({ id: z.number().int().positive().optional(), draft: AssistantDraft.optional() }));
-      return assistants.testAssistant(user, b);
-    }),
-  },
-  "/api/me/assistants/:id": {
-    PATCH: route(async ({ req }) => assistants.updateAssistant(await requireUser(req), id(req.params.id), await body(req, AssistantDraft.partial()))),
-    DELETE: route(async ({ req }) => {
-      const user = await requireUser(req);
-      await assistants.deleteAssistant(user.id, id(req.params.id));
-    }),
-  },
-  "/api/ai/chat": {
-    POST: route(async ({ req }) => {
-      const user = await requireUser(req);
-      return chatResponse(user, await body(req, ChatRequest), req.signal);
+  // The agent helper for a Mac (F46, F47), from this server so it matches it: the one-line
+  // installer Settings → Agents shows, with this server's address in it, and the two files it
+  // fetches. Open source, with nothing of anyone's in them, so no sign-in.
+  "/agent-helper/:file": {
+    GET: route(async ({ req }) => {
+      const file = HELPER_FILES[req.params.file ?? ""];
+      if (!file) throw new HttpError(404, "Not found");
+      let text = await Bun.file(join(import.meta.dir, "..", "agent-helper", req.params.file!)).text();
+      if (req.params.file === "install.sh") text = text.replace("__DO_NOTES__", oauth.origin(req).replace(/["$`\\]/g, ""));
+      return new Response(text, { headers: { "content-type": `${file}; charset=utf-8`, "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
     }),
   },
   // Model Context Protocol for Claude and other agents (src/mcp.ts). Bearer MCP token.
@@ -700,6 +679,61 @@ export const apiRoutes = {
       const { vaultId, user } = await vaultCtx(ctx, "owner");
       await assistantSetup.set(vaultId, user.id, await body(ctx.req, assistantSetup.SetupInput));
       return assistantSetup.status(vaultId);
+    }),
+  },
+  // Books (F45, src/book.ts): whether the collection is one and what setting it up would add
+  // (members), set it up or change its limits (owners), and give a folder's notes a type.
+  "/api/vaults/:v/book": {
+    GET: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "viewer");
+      return book.status(vaultId);
+    }),
+    PUT: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "owner");
+      const added = await book.setUp(vaultId, user.id, await body(ctx.req, book.BookInput));
+      return { added, ...(await book.status(vaultId)) };
+    }),
+    DELETE: route(async (ctx) => {
+      const { vaultId } = await vaultCtx(ctx, "owner");
+      await book.clear(vaultId);
+      return book.status(vaultId);
+    }),
+  },
+  "/api/vaults/:v/book/mark": {
+    GET: route(async (ctx) => {
+      const { vaultId } = await vaultCtx(ctx, "editor");
+      return book.previewMark(vaultId, new URL(ctx.req.url).searchParams.get("folder") ?? "", new URL(ctx.req.url).searchParams.get("type") ?? "");
+    }),
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      const b = await body(ctx.req, book.MarkInput);
+      return book.markFolder(vaultId, user.id, b.folder, b.type);
+    }),
+    DELETE: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      const b = await body(ctx.req, book.UnmarkInput);
+      return book.unmark(vaultId, user.id, b.ids, b.type);
+    }),
+  },
+  // A book's chapters and their facts (F45 step 2, src/bookFacts.ts): the list (members), fill
+  // one chapter's facts in with one of your assistants, and make notes for names with none.
+  "/api/vaults/:v/book/chapters": {
+    GET: route(async (ctx) => bookFacts.chapters((await vaultCtx(ctx, "viewer")).vaultId)),
+  },
+  // The book's two boards (F45 step 4, src/bookBoards.ts): draw one, or bring it up to date.
+  "/api/vaults/:v/book/boards/:which": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      const which = ctx.req.params.which as bookBoards.Which;
+      if (!bookBoards.WHICH.includes(which)) throw new HttpError(404, "Not found");
+      return bookBoards.draw(vaultId, user.id, which);
+    }),
+  },
+  "/api/vaults/:v/book/missing": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      const b = await body(ctx.req, bookFacts.MissingInput);
+      return bookFacts.makeMissing(vaultId, user.id, b.type, b.names);
     }),
   },
   "/api/vaults/:v/members": {
@@ -867,6 +901,49 @@ export const apiRoutes = {
       return notes.getNote(vaultId, noteId);
     }),
   },
+  // The kind on a link in the note's text (F44 step 2, src/inlineKinds.ts): give the link to
+  // another note a kind (`kind`), change it (`from` and `kind`), or take it off (`from` alone).
+  "/api/vaults/:v/notes/:id/link-kind": {
+    PATCH: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      const noteId = id(ctx.req.params.id);
+      const Kind = z.string().trim().min(1).max(100).regex(/^[\p{L}\p{N}_][\p{L}\p{N}_ \-/]*$/u, "A kind is letters, numbers, spaces and hyphens");
+      const b = await body(ctx.req, z.object({ to: z.number().int(), from: Kind.nullable().default(null), kind: Kind.nullable().default(null), drop: z.boolean().default(false) }));
+      const [me, other] = await Promise.all([notes.getNote(vaultId, noteId), notes.getNote(vaultId, b.to)]);
+      if (isCanvasPath(me.path)) throw new HttpError(400, "A board has no text to write a kind in");
+      const { points, link } = await linkTo(vaultId, other);
+      let changed = false;
+      // Whether a line was added for it (no link to that note was in the text), so Undo can take the line away.
+      let line = false;
+      await notes.overwriteContent(noteId, (cur) => {
+        const next = setLinkKind(cur, points, b.from, b.kind, link, b.drop);
+        changed = next !== null;
+        line = changed && !b.from && setLinkKind(cur, points, null, b.kind) === null;
+        return next ?? cur;
+      }, user.id);
+      return { changed, line };
+    }),
+  },
+  // Mark as verified: by the person, or (with `assistantId`) by the assistant that checked it.
+  // DELETE takes the latest verification back.
+  "/api/vaults/:v/notes/:id/verified": {
+    GET: route(async (ctx) => {
+      const { vaultId } = await vaultCtx(ctx, "viewer");
+      const noteId = id(ctx.req.params.id);
+      await notes.getNote(vaultId, noteId);
+      await flushNote(noteId); // what's being typed counts as a change
+      return (await notes.getNote(vaultId, noteId)).trust;
+    }),
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      // From the app it is the person who verifies; an agent says so itself, with mark_verified.
+      return markVerified(vaultId, id(ctx.req.params.id), user.id, humanActor(user));
+    }),
+    DELETE: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      return unmarkVerified(vaultId, id(ctx.req.params.id), user.id);
+    }),
+  },
   // Types (F16): the vault's types, one type's notes and saved views, and a day's activity.
   "/api/vaults/:v/types": {
     GET: route(async (ctx) => listTypes((await vaultCtx(ctx, "viewer")).vaultId)),
@@ -882,12 +959,46 @@ export const apiRoutes = {
   },
   // The map (F42 step 3, src/map.ts): each note's order in its box and where it was put.
   "/api/vaults/:v/map": {
-    GET: route(async (ctx) => ({ items: await getLayout((await vaultCtx(ctx, "viewer")).vaultId) })),
+    GET: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "viewer");
+      return { items: await getLayout(vaultId), selections: selections(vaultId, user.id) };
+    }),
     PUT: route(async (ctx) => {
       const { vaultId, user } = await vaultCtx(ctx, "editor");
       const n = z.number().finite().nullable().optional();
       const b = await body(ctx.req, z.object({ items: z.array(z.object({ note: z.number().int(), ord: n, x: n, y: n })).max(5000) }));
       return { saved: await setLayout(vaultId, b.items, user.id) };
+    }),
+  },
+  // What this person has picked on the map, for the others to see (kept in memory, src/map.ts).
+  "/api/vaults/:v/map/selection": {
+    PUT: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "viewer");
+      const b = await body(ctx.req, z.object({ note: z.number().int().positive().nullable() }));
+      setSelection(vaultId, { id: user.id, name: user.name }, b.note);
+      return { ok: true };
+    }),
+  },
+  // Boxes to boards (F43 step 6, src/boxBoards.ts): what it would make, then make them (owners);
+  // and one box's board, made when first asked for (editors).
+  "/api/vaults/:v/boxes-to-boards": {
+    GET: route(async (ctx) => previewBoxBoards((await vaultCtx(ctx, "owner")).vaultId)),
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "owner");
+      return convertBoxes(vaultId, user.id);
+    }),
+  },
+  // A note and everything related to it, as a board (src/relatedBoard.ts): made the first time.
+  "/api/vaults/:v/notes/:id/related-board": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      return relatedBoard(vaultId, user.id, id(ctx.req.params.id));
+    }),
+  },
+  "/api/vaults/:v/notes/:id/board": {
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "editor");
+      return boardForBox(vaultId, user.id, id(ctx.req.params.id));
     }),
   },
   // Boards to boxes (F42 step 7, src/boardBoxes.ts): what it would do, then do it (owners).
@@ -897,6 +1008,20 @@ export const apiRoutes = {
       const { vaultId, user } = await vaultCtx(ctx, "owner");
       return convertBoards(vaultId, user.id);
     }),
+  },
+  // Knowledge fields on the collection's types (F44, src/knowledge.ts): what it would add, then
+  // add them (owners), with a restore point.
+  "/api/vaults/:v/knowledge-fields": {
+    GET: route(async (ctx) => previewKnowledge((await vaultCtx(ctx, "owner")).vaultId)),
+    POST: route(async (ctx) => {
+      const { vaultId, user } = await vaultCtx(ctx, "owner");
+      return addKnowledge(vaultId, user.id);
+    }),
+  },
+  // Check the whole collection (F44 step 4, src/collectionCheck.ts): the notes whose knowledge
+  // fields say something needs looking at. Reads only; no model is asked.
+  "/api/vaults/:v/knowledge-check": {
+    GET: route(async (ctx) => checkCollection((await vaultCtx(ctx, "viewer")).vaultId)),
   },
   "/api/vaults/:v/restore-points": {
     GET: route(async (ctx) => listRestorePoints((await vaultCtx(ctx, "owner")).vaultId)),
@@ -984,21 +1109,6 @@ export const apiRoutes = {
       const { vaultId, user } = await vaultCtx(ctx, "viewer");
       const b = await body(ctx.req, z.object({ answer: z.enum(["remembered", "again", "stop"]) }));
       return review.answer(user, vaultId, Number(ctx.req.params.id), b.answer);
-    }),
-  },
-  "/api/vaults/:v/review/:id/quiz": {
-    POST: route(async (ctx) => {
-      const { vaultId, user } = await vaultCtx(ctx, "viewer");
-      const b = await body(ctx.req, z.object({ assistantId: z.number().int().positive().nullable().optional() }));
-      return review.quiz(user, vaultId, Number(ctx.req.params.id), b.assistantId);
-    }),
-  },
-  // ⋯ → Summarise article: a Weblink note's article, by the assistant given or the one chosen.
-  "/api/vaults/:v/notes/:id/summarise": {
-    POST: route(async (ctx) => {
-      const { vaultId, user } = await vaultCtx(ctx, "editor");
-      const b = await body(ctx.req, z.object({ assistantId: z.number().int().positive().nullable().optional() }));
-      return summarise(user, vaultId, Number(ctx.req.params.id), b.assistantId);
     }),
   },
   // A link card (F28): what a page on its own line says about itself. Anyone who can read the
@@ -1692,10 +1802,16 @@ export const apiRoutes = {
       const path = resolveFile(candidates.map((c) => c.path), from, p);
       const [f] = path ? await sql`select path, mime, data from attachments where vault_id = ${vaultId} and path = ${path}` : [];
       if (!f) throw new HttpError(404, "File not found");
+      // ?as=text: a PDF's words a page at a time, to read on a board card (F43 step 7).
+      if (ctx.url.searchParams.get("as") === "text") {
+        if (f.mime !== "application/pdf" && !/\.pdf$/i.test(f.path)) throw new HttpError(400, "Only a PDF can be read as text");
+        return Response.json({ path: f.path, ...(await pdfPages(new Uint8Array(f.data))) }, { headers: { "Cache-Control": "private, max-age=300" } });
+      }
       return new Response(new Uint8Array(f.data), {
         headers: {
           "Content-Type": f.mime,
-          "Cache-Control": "private, max-age=300",
+          // A recording can be made again in place (F47): audio is checked for each time.
+          "Cache-Control": f.mime.startsWith("audio/") ? "private, no-cache" : "private, max-age=300",
           "X-Content-Type-Options": "nosniff",
           // An uploaded SVG must never run script in our origin.
           "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
@@ -1707,7 +1823,8 @@ export const apiRoutes = {
       const form = await ctx.req.formData();
       const file = form.get("file");
       if (!(file instanceof File)) throw new HttpError(400, "No file");
-      const path = await saveAttachment(vaultId, user.id, file, String(form.get("folder") ?? "attachments"));
+      // replace=true: in place of a file at that path (an editor could already overwrite one by import).
+      const path = await saveAttachment(vaultId, user.id, file, String(form.get("folder") ?? "attachments"), form.get("replace") === "true");
       return { path };
     }),
   },

@@ -17,7 +17,9 @@ import { rebaseStoredDoc } from "./ydoc";
 import { canvasLinks, isCanvasPath, parseCanvas } from "./canvas";
 import { idFor, isUntitled } from "./aixfId";
 import { DAILY } from "./graphParts";
+import { inlineRelations } from "./inlineKinds";
 import { withProperties } from "./props";
+import { type Trust, trustOf } from "./trust";
 import { extractLinks, extractTags, normalisePath, normaliseTarget, parseFrontmatter, rewriteWikiLinks, titleFromPath } from "./markdown";
 
 export interface NoteSummary {
@@ -42,6 +44,10 @@ export interface Note extends NoteSummary {
   vault_id: number;
   content: string;
   frontmatter: Record<string, unknown>;
+  /** Relationships said on links in its text (F44): `{supports: ["[[Survey]]"]}`. */
+  inline_rels?: Record<string, string[]>;
+  /** Its trust level (F44), from its `verified` property (src/trust.ts). */
+  trust: Trust;
   version: number;
   updated_by_name: string | null;
 }
@@ -88,13 +94,14 @@ export async function listNotes(vaultId: number): Promise<NoteSummary[]> {
 }
 
 export async function getNote(vaultId: number, id: number): Promise<Note> {
-  const [n] = await sql<Note[]>`
-    select n.id, n.vault_id, n.path, n.title, n.tags, n.content, n.frontmatter, n.version,
-           n.updated_at, n.created_at, n.type_name as type, u.name as updated_by_name
+  const [n] = await sql<(Note & { verified_hash?: string | null; verified_since?: Date | null })[]>`
+    select n.id, n.vault_id, n.path, n.title, n.tags, n.content, n.frontmatter, n.inline_rels, n.version, n.verified_hash,
+           n.verified_since, n.updated_at, n.created_at, n.type_name as type, u.name as updated_by_name
     from notes n left join users u on u.id = n.updated_by
     where n.vault_id = ${vaultId} and n.id = ${id}`;
   if (!n) throw new HttpError(404, "Note not found");
-  return n;
+  const { verified_hash, verified_since, ...note } = n;
+  return { ...note, trust: trustOf(n.content, verified_hash, verified_since) };
 }
 
 export async function findByPath(vaultId: number, path: string) {
@@ -106,12 +113,14 @@ function derive(path: string, content: string) {
   // A board (F11) has no tags or properties; it links to the notes on its cards.
   if (isCanvasPath(path)) {
     const c = parseCanvas(content);
-    return { title: titleFromPath(path), tags: [] as string[], frontmatter: {}, links: c ? canvasLinks(c) : [] };
+    return { title: titleFromPath(path), tags: [] as string[], frontmatter: {}, inline: {} as Record<string, string[]>, links: c ? canvasLinks(c) : [] };
   }
   return {
     title: titleFromPath(path),
     tags: extractTags(content),
     frontmatter: parseFrontmatter(content).data,
+    // Kinds said on links in the text (F44), kept apart from the properties.
+    inline: inlineRelations(content),
     links: extractLinks(content),
   };
 }
@@ -163,8 +172,8 @@ export async function createNote(vaultId: number, userId: number | null, rawPath
   const d = derive(path, content);
   const id = await sql.begin(async (tx) => {
     const [n] = await tx`
-      insert into notes (vault_id, path, content, title, tags, frontmatter, created_by, updated_by)
-      values (${vaultId}, ${path}, ${content}, ${d.title}, ${d.tags}, ${tx.json(d.frontmatter as any)}, ${userId}, ${userId})
+      insert into notes (vault_id, path, content, title, tags, frontmatter, inline_rels, inline_checked, created_by, updated_by)
+      values (${vaultId}, ${path}, ${content}, ${d.title}, ${d.tags}, ${tx.json(d.frontmatter as any)}, ${tx.json(d.inline as any)}, true, ${userId}, ${userId})
       on conflict (vault_id, path) do nothing
       returning id`;
     // Lost a race with a simultaneous create of the same path (e.g. a double tap on New).
@@ -204,7 +213,7 @@ export async function persist(
     const d = derive(cur.path, content);
     const [row] = await tx`
       update notes set content = ${content}, ydoc = ${ydoc}, tags = ${d.tags},
-        frontmatter = ${tx.json(d.frontmatter as any)}, version = version + 1,
+        frontmatter = ${tx.json(d.frontmatter as any)}, inline_rels = ${tx.json(d.inline as any)}, inline_checked = true, version = version + 1,
         updated_by = ${userId}, updated_at = now()
       where id = ${noteId} returning version`;
     await writeLinks(tx, cur.vault_id, noteId, d.links);
@@ -260,6 +269,21 @@ export async function overwriteContent(noteId: number, content: NextContent, use
     await work;
   } finally {
     if (barriers.get(noteId) === chained) barriers.delete(noteId);
+  }
+}
+
+/** Notes saved before kinds on links were read (F44 step 2): read each once, at boot. Returns
+ *  how many had any. A save in the meantime does the same work for its own note. */
+export async function indexInlineKinds(): Promise<number> {
+  let found = 0;
+  for (;;) {
+    const rows = await sql`select id, path, content from notes where not inline_checked order by id limit 500`;
+    if (!rows.length) return found;
+    for (const r of rows) {
+      const inline = isCanvasPath(r.path) ? {} : inlineRelations(r.content ?? "");
+      if (Object.keys(inline).length) found++;
+      await sql`update notes set inline_rels = ${sql.json(inline as any)}, inline_checked = true where id = ${r.id}`;
+    }
   }
 }
 

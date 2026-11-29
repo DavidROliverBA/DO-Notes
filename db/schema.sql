@@ -402,6 +402,13 @@ $$;
 alter table notes add column if not exists link_names text[] generated always as (cp_link_names(frontmatter)) stored;
 create index if not exists notes_link_names on notes using gin (link_names);
 
+-- Kinds on links in the text (F44 step 2): `(supports:: [[Survey]])` in a note's body, as
+-- {"supports": ["[[Survey]]"]}. Derived from the markdown at each save (src/inlineKinds.ts) and
+-- kept beside `frontmatter`, which stays exactly the note's properties; `inline_checked` marks
+-- the notes already read, so the one pass over older notes at boot isn't repeated.
+alter table notes add column if not exists inline_rels jsonb not null default '{}'::jsonb;
+alter table notes add column if not exists inline_checked boolean not null default false;
+
 -- Published sites (F18, src/publish.ts). Publish takes a snapshot: the chosen notes rendered to
 -- HTML and the files they show, copied as they were, so later edits stay private until the next
 -- Publish. /p/<slug>/ serves only these tables, never notes or attachments, so nothing left out
@@ -768,3 +775,38 @@ create table if not exists article_reviews (
   primary key (user_id, note_id)
 );
 create index if not exists article_reviews_due on article_reviews (user_id, vault_id, due) where not stopped;
+
+-- Mark as verified (F44 step 3): what the note said when it was last verified (a hash of its
+-- text without the `verified` property), so a later change shows as "changed since".
+alter table notes add column if not exists verified_hash text;
+-- Since when the verified text has stood unchanged (OKF v0.3 §5.3): only marks from then on are
+-- current and give the trust level. Kept across marks while the hash stays the same; null when
+-- no mark was made here (then every mark in the note counts, as before).
+alter table notes add column if not exists verified_since timestamptz;
+
+-- Books (F45, src/book.ts): a collection set up for writing a book keeps its genre and its
+-- writing-session limit here; null for every other collection. The pack itself (types, kinds,
+-- notes) is ordinary notes.
+alter table vaults add column if not exists book jsonb;
+
+-- A chapter's facts (F45 step 2, src/bookFacts.ts): what was last written into a chapter's
+-- properties for it, who by, and a hash of the text it was read from. A property that no longer
+-- matches is the person's own; a text that no longer matches means the facts are out of date.
+alter table notes add column if not exists book_index jsonb;
+
+-- A writing session in a book (F45 step 5, src/bookSession.ts): what one person's assistants
+-- have cost in one collection since the session began. A request after a pause longer than the
+-- book's idleMinutes begins a new one, in the same row.
+create table if not exists book_sessions (
+  user_id     bigint not null references users(id) on delete cascade,
+  vault_id    bigint not null references vaults(id) on delete cascade,
+  started_at  timestamptz not null default now(),
+  last_at     timestamptz not null default now(),
+  cost_gbp    numeric not null default 0,
+  calls       int not null default 0,
+  primary key (user_id, vault_id)
+);
+
+-- F46 step 5 (2026-11-27): DO Notes no longer calls AI providers. The tables user_assistants,
+-- ai_usage, user_search and book_sessions, and the column users.summarise_with, are no longer
+-- read or written. They are left in place for one release, then dropped.

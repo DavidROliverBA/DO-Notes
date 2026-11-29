@@ -64,7 +64,6 @@ describe("weblinks: reading pages, and never fetching private addresses", () => 
 describe("egress: connections go to the address that was checked (DNS rebinding)", () => {
   const { safeFetch } = require("../src/weblinks");
   const { pinnedFetch, vetAddresses } = require("../src/egress");
-  const { callAddresses } = require("../src/llm");
 
   /** A resolver that answers with a public address the first time and a private one after, as a
    *  rebinding name does; it counts how often it's asked. */
@@ -132,24 +131,6 @@ describe("egress: connections go to the address that was checked (DNS rebinding)
     expect(await res.text()).toBe("ok");
     expect(tried).toEqual(["https://[2001:db8::1]/x", "https://93.184.216.34/x"]);
     await expect(pinnedFetch(new URL("https://two.example/x"), ["93.184.216.34"], {})).rejects.toThrow(/redirects/);
-  });
-
-  test("assistants' base URLs: resolved at call time, private answers refused, local models only where allowed", async () => {
-    await expect(callAddresses(new URL("https://api.rebind.example/v1"), async () => ["10.1.2.3"])).rejects.toMatchObject({ status: 400 });
-    await expect(callAddresses(new URL("http://api.example.com/v1"), async () => ["93.184.216.34"])).rejects.toMatchObject({ status: 400 }); // https only
-    expect(await callAddresses(new URL("https://api.example.com/v1"), async () => ["93.184.216.34"])).toEqual(["93.184.216.34"]);
-    const env = { ...process.env };
-    try {
-      process.env.NODE_ENV = "production";
-      delete process.env.ALLOW_LOCAL_AI;
-      await expect(callAddresses(new URL("http://localhost:11434/v1"))).rejects.toMatchObject({ status: 400 });
-      process.env.ALLOW_LOCAL_AI = "true";
-      expect(await callAddresses(new URL("http://localhost:11434/v1"))).toEqual(["127.0.0.1", "::1"]);
-    } finally {
-      process.env.NODE_ENV = env.NODE_ENV;
-      if (env.ALLOW_LOCAL_AI === undefined) delete process.env.ALLOW_LOCAL_AI;
-      else process.env.ALLOW_LOCAL_AI = env.ALLOW_LOCAL_AI;
-    }
   });
 
   // The real thing: Bun's fetch, pinned to 127.0.0.1, against a TLS server whose certificate is for

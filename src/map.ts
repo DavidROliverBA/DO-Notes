@@ -39,3 +39,44 @@ export async function setLayout(vaultId: number, items: { note: number; ord?: nu
   if (n) emit(vaultId, { type: "map.changed", by });
   return n;
 }
+
+// ── who has what picked up ────────────────────────────────────────────────────────────────
+// The note each person has selected or is dragging on the map, so the others see it outlined in
+// that person's colour (as boards showed). Kept in memory only: it's about this moment, and a
+// browser says it again every half minute while it holds, so one that went away is forgotten.
+
+export interface Picked {
+  by: number;
+  name: string;
+  note: number;
+}
+const FRESH = 75_000;
+const picked = new Map<number, Map<number, { name: string; note: number; at: number }>>();
+
+/** What the others have picked on this collection's map (not `except`'s own). */
+export function selections(vaultId: number, except: number | null = null, now = Date.now()): Picked[] {
+  const mine = picked.get(vaultId);
+  if (!mine) return [];
+  const out: Picked[] = [];
+  for (const [by, s] of mine) {
+    if (now - s.at > FRESH) mine.delete(by);
+    else if (by !== except) out.push({ by, name: s.name, note: s.note });
+  }
+  if (!mine.size) picked.delete(vaultId);
+  return out;
+}
+
+/** Say what someone has picked on the map (null: nothing now), and tell everyone with it open. */
+export function setSelection(vaultId: number, user: { id: number; name: string }, note: number | null, now = Date.now()): void {
+  let mine = picked.get(vaultId);
+  const had = mine?.get(user.id)?.note ?? null;
+  if (note === null) {
+    mine?.delete(user.id);
+    if (mine && !mine.size) picked.delete(vaultId);
+  } else {
+    if (!mine) picked.set(vaultId, (mine = new Map()));
+    mine.set(user.id, { name: user.name, note, at: now });
+  }
+  // Saying the same again only keeps it fresh: nobody needs telling.
+  if (had !== note) emit(vaultId, { type: "map.selected", by: user.id, name: user.name, note });
+}

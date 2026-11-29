@@ -1,5 +1,7 @@
 /* The map (F42 step 3, web/components/MapView.tsx): areas, cards, lines and the controls. */
 .map-view {
+  /* Its own width decides how its controls sit: narrow on a phone, or beside an open note. */
+  container: map / inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -226,7 +228,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (max-width: 700px) {
+@container map (max-width: 700px) {
   .map-ctl {
     left: 12px;
     right: 12px;
@@ -272,4 +274,83 @@
   max-height: 60vh;
   overflow-y: auto;
   line-height: 1.7;
+}
+
+/* A note open beside the map (web/components/MapBeside.tsx). */
+.map-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.map-split > .map-view {
+  flex: 1;
+  min-width: 0;
+}
+.map-beside {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+.map-split-bar {
+  position: relative;
+  flex: none;
+  width: 1px;
+  background: var(--line);
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+/* A wider place to grab than the line that shows. */
+.map-split-bar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 9px;
+}
+.map-split-bar:hover,
+.map-split-bar:focus-visible,
+.map-split-bar.dragging {
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  outline: none;
+}
+
+/* What someone else has picked up or selected: an outline in their colour, with their name. */
+.map-card.peer,
+.map-area.peer {
+  outline: 2px solid var(--peer);
+  outline-offset: 3px;
+}
+.map-peer-tag {
+  position: absolute;
+  left: -2px;
+  top: -20px;
+  max-width: 160px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--peer);
+  color: var(--on-color);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* With a finger: no system menu on a long press (that's how a note is picked up), and the label
+   sits above the finger, not under it. */
+.map-canvas {
+  -webkit-touch-callout: none;
+}
+.map-tip.touch {
+  transform: translateX(-50%);
 }

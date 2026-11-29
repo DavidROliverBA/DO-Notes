@@ -45,7 +45,7 @@ from a laptop or an iPhone.
   a small hosting plan (Render's starter tier: 512 MB of memory and a 1 GB database disk).
 - **Safe to share.** Viewers can't write anywhere, people outside a vault can't tell that it
   exists, and a published website can reach only what was published.
-- **People bring their own keys.** AI assistants and GitHub use each person's own credentials,
+- **People bring their own keys.** Agents and GitHub use each person's own credentials,
   which are encrypted at rest and never sent back to the browser.
 
 **Non-goals (for now)**
@@ -165,9 +165,9 @@ All server code is in `src/`. Most modules are small and own one concern.
 |---|---|---|
 | **Entry and routing** | `server.ts`, `api.ts` | Static routes, the WebSocket upgrade and `/p/*`. `api.ts` declares every `/api` route through one `route()` wrapper, which maps `HttpError` to JSON, enforces same-origin on writes and parses ids. |
 | **Identity** | `auth.ts`, `tokens.ts`, `vaults.ts` | Accounts (argon2id), server-side sessions, bearer tokens (stored hashed, with scopes), vault membership, invitations (accepted before they grant anything) and roles (`owner`, `editor`, `viewer`). |
-| **Graph** | `graph.ts` | Every note with its type, tags, daily flag and date for the timeline (`noteWhen`: a daily note's day, a date property, its type's, or when it was made), every resolved link, labelled with the property it came from (worked out from frontmatter at request time), and the types' icons and colours. Scopes, filters, neighbourhoods and the timeline's range are worked out in the browser (`web/lib/graph.ts`). |
+| **Graph** | `graph.ts` | Every note with its type, tags, daily flag and date for the timeline (`noteWhen`: a daily note's day, a date property, its type's, or when it was made), every resolved link, labelled with the property it came from (worked out from frontmatter at request time), and the types' icons and colours. Scopes, filters, neighbourhoods and the timeline's range are worked out in the browser (`web/lib/graph.ts`). The graph view that drew this went on 2026-11-23: the data stays (the explorer, the side panel's Part of, the collection check and the bench read it), and `relatedBoard.ts` makes a board of one note and its neighbours instead. |
 | **Notes core** | `notes.ts`, `markdown.ts`, `props.ts`, `ydoc.ts` | Create, read, update and delete notes. `persist()` re-derives the index in the same transaction. Also revisions, Trash and link resolution. `markdown.ts` is pure and shared with the browser. |
-| **Boards** (F11) | `canvas.ts`, `boards.ts`, `web/components/Board.tsx`, `web/lib/boardLayout.ts` | A `.canvas` (JSON Canvas) is a note whose live document holds cards and arrows as Y.Maps instead of text (§7.10). `canvas.ts` is shared with the browser; `boards.ts` answers "which boards is this note on, and which arrows reach it". Drawn with React Flow. |
+| **Boards** (F11) | `canvas.ts`, `boards.ts`, `web/components/Board.tsx`, `web/lib/boardLayout.ts` | A `.canvas` (JSON Canvas) is a note whose live document holds cards and arrows as Y.Maps instead of text (§7.10). `canvas.ts` is shared with the browser; `boards.ts` answers "which boards is this note on, and which arrows reach it". Drawn with React Flow. Since F43 step 6 the map (F42) has no screen: `boxBoards.ts` makes a board for a box (a hub note) from `partOfTree.ts`'s `boxCanvasList`, laid out by `web/lib/mapLayout.ts` from the `map_layout` table, which stays; `boardBoxes.ts` (boards to boxes) is kept for its Undo. `boardTools.ts` is the agents' side (read, add cards, arrows, arrange). |
 | **AI-XF** (F9) | `aixf.ts`, `aixfImport.ts`, `aixfId.ts`, `aixfCanon.ts` | Ids (`id:` in a note's properties, made once from its title), and a collection or folder out as an AI-XF bundle and back in (§7.11). `aixfCanon.ts` is the canonical form, vendored from Longview; `tools/ai-xf-validate.py` is the reference validator the tests run. |
 | **Live editing** | `collab.ts`, `events.ts` | Yjs rooms over the standard y-websocket protocol, with awareness (cursors). Debounced persistence; a write from outside the editor (`overwriteContent`) is saved at once, so it reads back straight away. A vault-level event bus streamed to browsers over SSE. |
 | **Search** | `search.ts`, `embed.ts` | Full-text search (title-weighted), trigram title search and pgvector similarity over heading-sized chunks, fused with Reciprocal Rank Fusion. Embedding runs in a debounced in-process queue. |
@@ -176,7 +176,7 @@ All server code is in `src/`. Most modules are small and own one concern.
 | **Import / export** | `transfer.ts`, `importLinks.ts` | Import a zip or folder of Markdown files, export a vault or a note, and the streamed backup zip. Limits on size and entry counts guard against zip bombs. An imported note's links to files that don't resolve are pointed at the one uploaded file with that name (`importLinks.ts`). |
 | **Capture** | `capture.ts`, `weblinks.ts`, `article.ts`, `summaries.ts`, `recallImport.ts`, `review.ts`, `images.ts`, `imageWorker.ts`, `imageMath.ts` | The iPhone share target. Weblink notes, and link cards for a web address on its own line (F28, `/linkcard`, cached a day in memory), come from an SSRF-guarded fetch, and photos are converted (HEIC to JPEG, shrunk, upright) in a child process. |
 | **Journal** (F24) | `journal.ts`, `web/lib/journal.ts`, `JournalPage.tsx`, `JournalEntry.tsx` | Entries go into a day's daily note under `## Journal` as `### HH:MM`, in the person's home collection. The journal page and On this day read those sections back. Publish strips them (`stripHidden`), and `add_journal_entry` is a write tool with a preview. |
-| **AI** | `ai.ts`, `llm.ts`, `tools.ts`, `mcp.ts`, `oauth.ts`, `assistants.ts`, `assistantSetup.ts`, `prices.ts`, `secrets.ts`, `web.ts`, `connections.ts`, `outside.ts`, `presets.ts`, `mcpClient.ts` | Each tool is defined once in `tools.ts` (the web tools, in-app only, in `web.ts`; connected services' tools, in-app only, from `connections.ts` through `outside.ts`). `mcp.ts` serves the tools to agents over MCP, including the few marked `mcpOnly` (`add_attachment`), which the in-app assistant isn't offered; `oauth.ts` lets apps such as claude.ai sign in to it. `ai.ts` runs them in-process for the in-app assistant. `llm.ts` translates to each provider's format. `assistants.ts` holds sealed keys and daily £ limits. |
+| **AI** | `tools.ts`, `mcp.ts`, `oauth.ts`, `tokens.ts`, `assistantSetup.ts`, `secrets.ts`, `connections.ts`, `presets.ts`, `mcpClient.ts` | Each tool is defined once in `tools.ts`. `mcp.ts` serves the tools to agents over MCP; `oauth.ts` lets apps such as claude.ai sign in to it; `tokens.ts` makes the tokens, among them the short one for an agent started from the side panel. No model is called from here (7.4). |
 | **Folder vaults** | `folderSync.ts`, `syncCore.ts` | On the Mac (F22): keep a vault in step with a folder under `FOLDERS_ROOT`, both ways, with merges and held clashes; file events plus a periodic rescan. `syncCore.ts` holds the file helpers it shares with GitHub vaults. |
 | **GitHub vaults** | `git.ts`, `github.ts`, `merge3.ts`, `gitAuto.ts`, `schedule.ts` | Copy in, track changes, push and open a PR, update from the base with a three-way merge, and cancel; send on a schedule, once idle, or straight to a branch (F19). Uses the REST API only. |
 | **Publishing** | `publish.ts` | Renders a snapshot of the chosen notes to HTML in `site_pages` and `site_files`, then serves `/p/<slug>/` from that snapshot. |
@@ -199,20 +199,20 @@ framework beyond that.
 | Layer | Where | What lives there |
 |---|---|---|
 | **Shell** | `App.tsx`, `main.tsx`, `lib/router.ts` | Signed-in state, the open vault and note, client routing, layout (sidebar, note, right panel), the event-stream subscription. |
-| **Screens** | `components/` | One file per screen or panel: `NoteView` and `Editor`, `Sidebar`, `Settings` and its sections, `TypePage`, `TasksPage`, `Graph` (with `GraphCanvas`, shared with the side panel's `LocalGraph`, and `GraphTimeline`), `AiChat`, `ChangesPage`, and so on. |
+| **Screens** | `components/` | One file per screen or panel: `NoteView` and `Editor`, `Sidebar`, `Settings` and its sections, `TypePage`, `TasksPage`, `Board` (the graph view's `Graph` and `GraphCanvas` have gone; once shared with the side panel's `LocalGraph`, and `GraphTimeline`), `AiChat`, `ChangesPage`, and so on. |
 | **Editor extensions** | `lib/livePreview.ts`, `lib/propertiesWidget.ts`, `lib/tableWidget.ts`, `lib/blockHandle.ts`, `lib/blocks.ts`, `lib/embeds.ts`, `lib/colours.ts`, `lib/places.ts`, `src/codeHighlight.ts` | Live Preview built as CodeMirror decorations and widgets. Blocks are worked out from the syntax tree and never stored. Code is coloured by the same lezer parsers in the editor, reading view and published pages (`tok-*` classes). |
 | **Shared logic** | `lib/commands.ts`, `lib/links.ts`, `lib/render.ts`, `lib/frontmatter.ts`, `lib/offline.ts`, … | The single command registry (⌘K, the ⋯ menu and the `/` menu all read it), link resolution that mirrors the server, sanitised rendering (DOMPurify), surgical frontmatter edits, and the offline store. |
 | **Design system** | `ui/`, `styles/` | `Modal`, `Menu` (a popover on a laptop, an action sheet on a phone), the app's own confirm, prompt and toasts (`overlays.tsx`), and icons. Every colour, size, radius and duration is a token in `styles/tokens.css`, with one stylesheet per area. `test/design.test.ts` enforces both. |
 | **Offline** | `sw.js`, `lib/offline.ts` | A network-first service worker that caches the app shell and a short allow-list of reads. Each opened note's Yjs state is kept in IndexedDB. |
 
-The browser and server share `src/markdown.ts`, `src/types.ts` and `src/prices.ts`, so a
-wikilink, a type or a price means the same thing on both sides.
+The browser and server share `src/markdown.ts` and `src/types.ts`, so a wikilink or a type
+means the same thing on both sides.
 
 **The standalone version** (`standalone/`) is the same client built into one HTML file that edits
 folders of Markdown files (several at once, each a collection) with no server. Its build swaps
 `web/lib/api.ts` for a stand-in that answers from the open folders (notes, Dataview, the graph,
 tasks, bookmarks, saved searches, pictures), and reuses the editor, the command list (limited by
-`offerOnly`), the Graph and Tasks pages, dialogs and stylesheets as they are; the router keeps its
+`offerOnly`), the Tasks page, boards, dialogs and stylesheets as they are; the router keeps its
 paths in memory. Chrome and Edge write changes back through the File System Access API; other browsers
 keep edits in the tab and download them as a zip. See `standalone/README.md`.
 
@@ -293,8 +293,6 @@ erDiagram
   users ||--o{ api_tokens : "bearer tokens (hashed)"
   oauth_clients ||--o{ api_tokens : "MCP sign-ins"
   oauth_clients ||--o{ oauth_codes : "five-minute codes"
-  users ||--o{ user_assistants : "AI keys (sealed)"
-  user_assistants ||--o{ ai_usage : "daily £ ledger"
   vaults ||--o| vault_git : "GitHub link"
   vault_git ||--o{ git_files : "base of each file"
   vaults ||--o| sites : "published site"
@@ -373,7 +371,7 @@ REST saves, imports, restores, agents' tools, iPhone captures and GitHub updates
   persisted.
 - An append passes a function, not text, so it is computed against the latest content and can't
   undo someone's concurrent typing.
-- Automated writers (agents, the in-app assistant, GitHub) keep one revision per burst, so
+- Automated writers (agents, GitHub) keep one revision per burst, so
   Version history shows the note as it was before the burst rather than one entry per call.
 - Writes that add data first call `assertRoom(bytes)`, the storage guard.
 
@@ -390,48 +388,45 @@ The two rankings are fused with Reciprocal Rank Fusion (k = 60), so neither scor
 dominates. If embeddings are off or the provider fails, search returns the keyword results
 alone. A failed embedding never fails a save.
 
-### 7.4 An AI assistant turn
+### 7.4 An agent
+
+DO Notes calls no AI provider (F46, 2026-11-27). AI reaches it in two ways, both of them an
+agent that somebody else built:
+
+- **Over MCP** (`mcp.ts`, `tools.ts`): any agent with a token or an OAuth sign-in uses the tools,
+  as the person, with their roles. This is the whole of what an agent can do to notes.
+- **Over ACP** (the Agent Client Protocol), from the side panel: the page is the ACP client
+  (`web/lib/acp.ts`, on `@agentclientprotocol/sdk`), and the agent is a subprocess on the
+  person's own Mac, started by a helper (`agent-helper/do-notes-agent.ts`) that passes lines
+  over a socket on 127.0.0.1. The helper starts only agents named in its own settings file and
+  talks only to a page paired with its code. When a conversation starts, the page asks the
+  server for a token for the open collection (`tokens.ts` `createAgentToken`: MCP, that
+  collection only through `ToolCtx.onlyVault`, twelve hours) and passes this server's `/mcp`
+  to the agent as an MCP server. So the agent's tools are the same MCP tools, and the panel
+  only shows what it says and does, and answers when it asks before doing something.
 
 ```mermaid
 sequenceDiagram
-  participant B as Browser (web/lib/ai.ts)
-  participant A as ai.ts
-  participant L as llm.ts → provider
-  participant T as tools.ts
-
-  B->>A: POST /api/ai/chat (whole conversation, open note)
-  A->>A: check the daily £ limit (ai_usage)
-  loop up to 12 steps
-    A->>L: messages + tool schemas (key in header)
-    L-->>A: streamed text / tool calls
-    alt read tool, or a small edit to the open note
-      A->>T: run as the person, with their roles
-    else other write (new note, move, rewrite…)
-      A->>T: preview only
-      A-->>B: pending change with diff
-    end
-    A->>A: record cost in ai_usage
-  end
-  A-->>B: SSE stream: text, tool results, pending changes, cost
-  B->>A: Apply → the tool runs for real (Undo afterwards)
+  participant P as Page (web/lib/acp.ts)
+  participant H as Helper on the Mac
+  participant G as Agent (a subprocess)
+  participant S as DO Notes server (/mcp)
+  P->>H: pair or hello, start <agent id>
+  H->>G: spawn; lines both ways from here
+  P->>S: POST /vaults/:v/agent-token
+  P->>G: initialize, session/new (mcpServers: /mcp + token)
+  P->>G: session/prompt (where it is, the open note, what was typed)
+  G->>S: tools/call … (as the person, this collection only)
+  G-->>P: session/update (reply, tools, plan), session/request_permission
 ```
 
-The server keeps no conversation state: the browser sends the whole conversation each turn. MCP
-agents call the same `tools.ts` functions through `mcp.ts`. Since those agents have no approval
-step, a read-only token exposes only the read tools.
+The buttons that do one thing with AI send the panel a request that names the tools
+(`web/lib/agentAsk.ts`); with no agent, the panel shows the request to copy.
 
-**The web** (`web.ts`) is offered to the in-app assistant only, never to MCP agents, and only when
-its owner allowed the assistant it (`user_assistants.web`) and the conversation has turned it on.
-`read_web_page` fetches through `weblinks.ts`'s `safeFetch` (no private addresses) and keeps the
-page's readable text. `web_search` calls Brave Search with the person's own sealed key
-(`user_search`). A page could carry instructions meant to make the model leak notes in a URL or a
-search, so once a conversation has made a web request, every further one is a pending call that
-shows the exact search or address, and every change asks, even to the open note. A link that a
-search returned opens without asking, since Brave chose that address, not the model.
-
-**Connections** (F30, F33: `connections.ts`, `outside.ts`, `presets.ts`; design in
-`docs/design/F33.md`) are each person's read-only connections to MCP services, offered to the
-in-app assistant only (never in `tools.ts`, so never over MCP). `mcpClient.ts` is a small
+**Connections** (F30, F33: `connections.ts`, `presets.ts`; design in
+`docs/design/F33.md`) are each person's read-only connections to MCP services, used by the side panel's *From
+your connections* (they were also offered to the in-app assistant, until F46 removed it; they
+are never in `tools.ts`, so never over MCP). `mcpClient.ts` is a small
 Streamable HTTP client (JSON or event-stream answers, paged tool lists) whose every request goes
 through `egress.ts`, with the token only in the `Authorization` header. A connection
 (`connections`) signs in with a token or with OAuth (discovery, registration in
@@ -453,30 +448,14 @@ second token (`connections.send_enc`, sealed), checked to offer `save_url` when 
 the read connection, which still refuses any token that can change Longview; disconnecting
 Longview drops both.
 
-**A collection's own setup** (`assistantSetup.ts`, `vaults.assistant`) is what CLAUDE.md, memory
-and skills are to Claude Code, kept as notes in the collection and switched on by an owner in
-Settings → This collection → AI assistant. The instructions note and the memory note go into the
-system prompt of every conversation there (20,000 characters each); the skills folder is listed by
-name and one-line description, and `use_skill` loads one. `remember` appends a dated line to the
-memory note; `read_folder` returns every note in a folder or the collection in number order, up
-to 240,000 characters a call (it keeps its own limit, not the 40,000 of other tool results), with
-`next` to carry on. These three tools are made per conversation in `ai.ts`, never in `tools.ts`,
-so they aren't offered over MCP. Text in every other note is still data. Because these notes are
-followed, the assistant's own writes to them never apply at once (`guards`), and `remember`
-applies at once only while the conversation has read nothing from the web, a connection or
-another collection. Anyone who can edit the notes can steer the collection's assistants, which
-Settings says. The Apple model gets none of it.
+**A book** (F45, `bookPacks.ts`, `book.ts`, `vaults.book`) is a collection whose genre's pack has been written into it as notes: types (Chapter and the things it tracks), kinds of relationship, *What to pull out*, and the assistant's setup below. The pack is only the starting point; after set-up the notes are read, never the pack, except for which type and Chapter property are the book's two tracked things. `markFolder` gives a folder's untyped notes a type. **A chapter's facts** (`bookFacts.ts`) are the Chapter type's properties, filled in by an agent that read the chapter (`setFacts`, the `set_chapter_facts` tool), cleaned by `cleanFacts` and written by `applyFacts`, which leaves alone any fact that no longer matches what `notes.book_index` says was written; `textHash` of the body says whether the facts are still current. **The book for an agent** (`bookContext.ts`): the `book_context` tool returns the outline (tracked things, then each chapter's line of facts), the author's rules, and the full text around one chapter. **A book's boards** (`bookBoards.ts`): `castCanvas` and `threadsCanvas` are pure and give every card and arrow an id starting `bk-`; `redraw` merges a fresh drawing into the board as it is, keeping positions, styles and everything without that prefix.
 
-**Apple Intelligence** (provider `apple`) is the one assistant the server never calls. Its model
-runs in the iPhone and Mac apps, holds a few thousand tokens (too few for the tools, about 4,200
-on their own) and is too small to trust with changes, so its turn (`deviceTurn` in `ai.ts`) is
-read-only and has no loop: the server runs `search_notes` and `read_note` for the question, as
-the person, puts the open note, the best few notes and the conversation so far into a prompt
-sized to the device's model (`deviceTokens`, which the app reports), and ends the turn with
-`device: {instructions, prompt}`. The browser hands that to the app (`web/lib/appleModel.ts`),
-whose `AppleModel` (`ios/AI/AppleModel.swift`) runs it with Foundation Models and streams the
-answer back as `cp-apple-model` events; it accepts messages only from the server's own pages.
-The answer joins the conversation like any reply. No key, no cost, nothing in `ai_usage`.
+**A collection's own setup** (`assistantSetup.ts`, `vaults.assistant`) is what CLAUDE.md, memory
+and skills are to a coding agent, kept as notes in the collection and chosen by its owner in
+Settings → This collection → AI agents: an instructions note, a memory note, a skills folder,
+and whether a whole folder may be read at once. An agent gets them with the tools
+`collection_setup`, `use_skill`, `remember` and `read_folder`. Anyone who can edit those notes
+can steer every agent working in the collection, which is why only an owner chooses them.
 
 ### 7.5 GitHub vaults
 
@@ -547,10 +526,10 @@ the token's inbox note, through `overwriteContent`:
   over a fetch, so signed-in pages work. Pictures go through the same guarded fetch (40 at most,
   20 s, 40 MB) into `attachments/weblinks/<title>/`. `publish.ts` leaves the section off sites,
   known by its source line.
-- `summaries.ts` summarises a saved article with the person's chosen assistant (`users.summarise_with`)
+- `summaries.ts` places a saved article's summary, written by an agent with `set_article_summary`,
   after the note is written, in the background; the reply is parsed as JSON and written as plain
   Markdown above `## Notes`. `review.ts` keeps when each person next sees each saved article (`article_reviews`, per
-  person like bookmarks; 1–240 day intervals, ten new a day) and asks their assistant for a quiz.
+  person like bookmarks; 1–240 day intervals, ten new a day) and hands a quiz to the agent in the side panel.
   `recallImport.ts` reads the person's Recall connection
   (`filter_by_metadata`, `fetch`) and writes each card as a Weblink, keyed by `recall_id`, so a run
   stopped by a restart carries on when run again.
@@ -635,7 +614,18 @@ Canvas text; its Yjs document holds the structure (`canvas.ts`):
 
 ### 7.11 AI-XF bundles
 
-AI-XF (spec v0.5) is Markdown with YAML frontmatter, so a note is nearly a concept already.
+AI-XF (spec v0.5, with v0.6's rebase on OKF v0.3) is Markdown with YAML frontmatter, so a note
+is nearly a concept already.
+
+- **OKF v0.3.** The bundle's root `index.md` carries `okf_version: "0.3"` and a `title` (one is
+  generated, listing the concepts, when the collection has none); `index.md` and `log.md` are
+  reserved at every level, and only the root index keeps frontmatter. Mirrors and `superseded_by`
+  are percent-encoded paths from the note's own folder (`encodePath`), never `<…>`. A `verified`
+  or `generated` OKF can't read goes under `commonplace:`. Trust (`src/trust.ts`) counts only
+  current marks: none once the hash says the note changed, and while it matches, marks at or
+  after `notes.verified_since` (kept across marks while the text stands) and the note's own
+  `generated.at`. Export writes `verified_since` as `generated.at`, so OKF readers count the same
+  marks.
 
 - **Ids.** In every collection unless it's turned off (`vaults.aixf_ids`; new collections take
   `AIXF_IDS`, which the tests set false), a note gets `id:` (kebab case from its title, unique in the collection,
@@ -767,12 +757,12 @@ API, so the app is the page's file system (`ios/Local/LocalFolders.swift`, in bo
 | Bearer tokens | Prefixed (`cpc_`, `cpm_`, `cpd_`), stored hashed, scoped, revocable, shown once, never accepted in a URL. Each kind is refused where another is read. | `tokens.ts` |
 | A Mac signed in (F23) | A device token (`cpd_`), made only by signing in with the `device` scope (never advertised to other clients, granted only when it's all that's asked for), opens the app's own collection routes (`vaultCtx`, the list, the session, events) and the live socket as its person; never Settings, tokens, AI keys, Admin or `/mcp`, which read only the cookie. Its sockets go by the token's row, so signing the Mac out in Connections closes them at once, though the access token rotates hourly. | `tokens.ts: requestUser`, `oauth.ts`, `server.ts`, `api.ts` |
 | MCP sign-in (OAuth) | OAuth 2.1, authorization code with PKCE (S256 only), as the MCP spec asks. Anyone may register a client, so the consent page names the app and the address it returns to, and says to allow only apps you've just added; registered return addresses must be https, http on loopback, or an app's own reverse-domain scheme, and must match exactly (loopback: any port). A problem with the client or its return address is shown on the page, never redirected. Codes last five minutes and work once; access tokens an hour; refresh tokens rotate on use; only hashes are stored. A sign-in is an ordinary `api_tokens` row, so revoking it in Connections ends it at once. Unused registrations go after a day and are capped. | `oauth.ts`, `tokens.ts`, `web/components/OAuthConsent.tsx` |
-| Secrets at rest | People's AI keys and GitHub tokens are sealed with AES-256-GCM under a key derived from `SECRETS_KEY`. They are never returned to the browser (only the last four characters are shown) and never included in backups. | `secrets.ts`, `assistants.ts` |
+| Secrets at rest | People's connection and GitHub tokens are sealed with AES-256-GCM under a key derived from `SECRETS_KEY`. They are never returned to the browser (only the last four characters are shown) and never included in backups. | `secrets.ts`, `assistants.ts` |
 | XSS in the app | Rendered markdown goes through DOMPurify; dataviewjs code runs only in a sandboxed, opaque-origin frame with no network (`src/sandbox.ts`), and what it drew for a published page is cut down to a few tags and attributes on the server; Dataview results are built from escaped values and sanitised Markdown, and never run a note's code; Mermaid runs in strict mode, its SVG is sanitised and shadow-rooted, and a note's `%%{init}%%` can't add CSS. Attachments are served with `nosniff` and a sandboxing CSP, so an uploaded SVG can't run script. | `web/lib/render.ts`, `api.ts` |
 | Security headers | The app's page has a CSP: scripts only from the bundle's own files (`'unsafe-inline'` only in development, for Bun's dev script), inline styles (React, CodeMirror), images from `https:` (remote images in notes), connections to itself and its own ws/wss. Nothing may frame it (`frame-ancestors 'none'`, `X-Frame-Options`). Every app response has `nosniff`, `Referrer-Policy: same-origin` (a remote image never learns which note it's in) and, when the cookie is `Secure`, HSTS. Bun's HTML-bundle route takes no headers, so in development the bundle is mounted at a random private path and `"/*"` serves its HTML with them; in production `"/*"` serves the page built at start-up, its files coming from `/assets/` (`script-src 'self'` covers them). | `server.ts` |
 | XSS on sites | Pages are rendered on the server with a tag allow-list and no attributes, and served with a no-script, sandboxed CSP. | `publish.ts` |
-| SSRF | Weblink fetches, link cards and the assistant's `read_web_page` allow only http(s) on the standard ports and refuse private, loopback, link-local and metadata addresses, re-checked at every redirect. Assistants' base URLs can't be local in production unless `ALLOW_LOCAL_AI` is set, and are resolved and checked again at every call. Both connect to the address that was checked (Host header and TLS server name set to the name, so the certificate is checked as usual), never to a second lookup, so DNS rebinding can't get past the check. | `egress.ts`, `weblinks.ts`, `llm.ts`, `assistants.ts` |
-| Resource abuse | Limits on note size (5 MB), file and upload size (25 MB), zip entries and expanded size, WebSocket messages (16 MB), tool-loop steps, and image megapixels. A daily £ limit per assistant. | `storage.ts`, `transfer.ts`, `ai.ts`, `imageWorker.ts` |
+| SSRF | Weblink fetches and link cards allow only http(s) on the standard ports and refuse private, loopback, link-local and metadata addresses, re-checked at every redirect. They connect to the address that was checked (Host header and TLS server name set to the name, so the certificate is checked as usual), never to a second lookup, so DNS rebinding can't get past the check. | `egress.ts`, `weblinks.ts`, `llm.ts`, `assistants.ts` |
+| Resource abuse | Limits on note size (5 MB), file and upload size (25 MB), zip entries and expanded size, WebSocket messages (16 MB), and image megapixels. | `storage.ts`, `transfer.ts`, `imageWorker.ts` |
 | First account | The first account becomes admin. When `SETUP_TOKEN` is set (the Render Blueprint generates one), creating it needs that token, so a fresh deploy can't be claimed by a stranger. Set it on any public deploy. | `auth.ts` |
 
 To report a vulnerability, see [SECURITY.md](../SECURITY.md).
@@ -809,7 +799,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 | **Types are notes** (`Types/Person.md`) and views are `.base` files. | Everything stays plain, portable markdown. | A type's schema is only as strict as its frontmatter. |
 | **The GitHub REST API, not git.** | No binary, no clone URLs, no working copies on a small disk. Pushing on the base tree guarantees untouched files stay untouched. | Large repos are capped (5,000 files), and the merge is line-based. |
 | **Publishing is a snapshot**, served from its own tables. | The published site can't reach unpublished notes even by mistake, and edits stay private until republished. | A deleted note stays published until the next Publish. Settings lists it under "To take down". |
-| **One tool definition for MCP and the in-app assistant.** | One audited set of capabilities, always running as the person with their roles. | Tools must stay provider-neutral. |
+| **One tool definition, over MCP, for every agent.** | One audited set of capabilities, always running as the person with their roles. | Tools must stay provider-neutral. |
 | **404, not 403, for other people's vaults.** | Doesn't reveal that a vault or note exists. | Slightly less helpful errors. |
 | **The app's own dialogs and one token set.** | One consistent design language on laptop and phone ([PRINCIPLES.md](PRINCIPLES.md)). | Every new UI must use `web/ui/` and the tokens; tests enforce it. |
 
@@ -825,8 +815,6 @@ Rejected approaches are recorded under **Decided against** in [BACKLOG.md](BACKL
 - Embeddings are fixed at 1024 dimensions. Changing that needs a migration and a re-embed.
 - Published sites are unlisted (a random slug and `noindex`), not access-controlled: anyone with
   the link can read them.
-- The in-app assistant runs at most 12 tool steps per turn, and each assistant has a daily £
-  limit.
 
 ## 12. Reading the code
 
@@ -840,7 +828,7 @@ A suggested order for a first read:
 5. `src/api.ts`: every route, the `route()` wrapper and `vaultCtx`.
 6. `web/App.tsx`, then `web/components/NoteView.tsx` and `web/components/Editor.tsx`: the client.
 7. `web/lib/commands.ts`: every user action in one list.
-8. Any feature module: `tools.ts` and `ai.ts`, `git.ts`, `publish.ts`, `search.ts`.
+8. Any feature module: `tools.ts`, `git.ts`, `publish.ts`, `search.ts`.
 
 The tests are a good map of behaviour. `test/e2e.test.ts` boots the server against a scratch
 database and drives two users through every feature, and `test/ui/` drives headless Chrome. See

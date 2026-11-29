@@ -1,14 +1,17 @@
 // Stands in for web/lib/api.ts in the standalone build (build.ts swaps it in): the shared client
 // code that asks the server (embeds, Dataview, the graph, Tasks, bookmarks, saved searches,
-// pasted pictures) is answered from the open folders instead. `/vaults/:id` is a folder's id.
+// pasted pictures, the explorer's kinds and placing) is answered from the open folders instead. `/vaults/:id` is a folder's id.
 
 import { type PageData, readPage, type Result, runInline, runQuery, Vault } from "../src/dataview";
 import { DAILY, NOT_RELATIONS, noteWhen, targetsIn } from "../src/graphParts";
+import { inlineRelations, withInline } from "../src/inlineKinds";
 import { extractLinks, isAttachmentPath, parseFrontmatter } from "../src/markdown";
+import { withProperties } from "../src/props";
+import { parseRelationships, RELATIONSHIPS_NOTE, relationshipKinds } from "../src/relationships";
 import { type Task, TASK as TASK_LINE, tasksIn } from "../src/tasks";
 import { resolveLocal } from "../web/lib/links";
 import { searchNotes } from "./search";
-import { addAttachment, attachmentUrl, getNote, notesOf, noteFor, openFolders, setContent } from "./vault";
+import { addAttachment, attachmentUrl, createNote, getNote, notesOf, noteFor, openFolders, setContent, vaultId } from "./vault";
 
 export type { Note, NoteSummary, Role, User, Vault, Session } from "../web/lib/api";
 
@@ -27,7 +30,8 @@ const dvVaults = new Map<number, { vault: Vault; ids: string }>();
 
 function folderVault(folder: number): Vault {
   let changed = false;
-  const list = notesOf(folder);
+  // Boards (.canvas) aren't pages: a query is over the notes.
+  const list = notesOf(folder).filter((n) => !/\.canvas$/i.test(n.path));
   for (const n of list) {
     const e = getNote(n.id);
     if (!e) continue;
@@ -55,7 +59,7 @@ function graph(folder: number) {
   for (const n of list) {
     const content = getNote(n.id)?.content ?? "";
     const via = new Map<number, string[]>();
-    for (const [prop, value] of Object.entries(parseFrontmatter(content).data)) {
+    for (const [prop, value] of withInline(parseFrontmatter(content).data, inlineRelations(content))) {
       if (NOT_RELATIONS.has(prop.toLowerCase())) continue;
       for (const t of targetsIn(value)) {
         const hit = resolveLocal(list, t);
@@ -120,7 +124,6 @@ const searches = (folder: number) => kept<string[]>("searches", folder, []).map(
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; form?: FormData } = {}): Promise<T> {
   const method = opts.method ?? (opts.body || opts.form ? "POST" : "GET");
   // Assistants need the server: there are none here.
-  if (path === "/me/assistants") return [] as T;
   const m = /^\/vaults\/(\d+)(\/.*)?$/.exec(path);
   if (!m) throw new ApiError(501, "That needs the DO Notes server.");
   const v = Number(m[1]);
@@ -131,6 +134,26 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     const n = noteFor(Number(note[1]));
     if (!n || n.vault_id !== v) throw new ApiError(404, "That note isn't in this folder.");
     return n as T;
+  }
+  // The explorer (F42): the kinds are the folder's own Relationships.md, if it has one, and the
+  // core ones; placing a note is a change to its properties, written to its file.
+  if (rest === "/relationships" && method === "GET") {
+    const own = notesOf(v).find((n) => n.path.toLowerCase() === RELATIONSHIPS_NOTE.toLowerCase());
+    return { kinds: relationshipKinds(own ? parseRelationships(getNote(own.id)?.content ?? "") : [], []), noteId: own?.id ?? null } as T;
+  }
+  const props = /^\/notes\/(\d+)\/properties$/.exec(rest);
+  if (props && method === "PATCH") {
+    const id = Number(props[1]);
+    const e = getNote(id);
+    if (!e || noteFor(id)?.vault_id !== v) throw new ApiError(404, "That note isn't in this folder.");
+    setContent(id, withProperties(e.content, (opts.body as { set: Record<string, unknown> }).set));
+    window.dispatchEvent(new CustomEvent("cp-note-replaced", { detail: id }));
+    return noteFor(id) as T;
+  }
+  if (rest === "/notes" && method === "POST") {
+    if (v !== vaultId()) throw new ApiError(409, "Switch to that folder to make a note in it.");
+    const b = opts.body as { path: string; content?: string };
+    return (await createNote(b.path, b.content ?? "")) as T;
   }
   // Types (F16) are a server feature; a plain folder has none defined.
   if (rest === "/types") return { types: [], undefined: [] } as T;

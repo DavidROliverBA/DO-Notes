@@ -11,8 +11,7 @@ import type { Kind } from "../../src/relationships";
 import { api, type NoteSummary } from "../lib/api";
 import { emojiIcon } from "../lib/look";
 import { placeWithUndo } from "../lib/placing";
-import { MAP_SELECT, MAP_SELECTED, onMapPage } from "../lib/mapBus";
-import { navigate, noteUrl, usePath } from "../lib/router";
+import { navigate, noteUrl } from "../lib/router";
 import { useTreeDrag } from "../lib/useTreeDrag";
 import { Icon } from "../ui/Icon";
 import { toastError } from "../ui/overlays";
@@ -35,6 +34,7 @@ function loadOpen(vaultId: number): Set<string> {
 }
 
 const LENSES = [
+  { key: "boards", name: "Boards" },
   { key: "daily", name: "Daily notes" },
   { key: "inbox", name: "Inbox" },
   { key: "templates", name: "Templates" },
@@ -46,16 +46,7 @@ export function Explorer(p: Props) {
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState<Set<string>>(() => loadOpen(p.vaultId));
   const [tick, setTick] = useState(0);
-  // While the map is open, rows pick notes on it, and its selection is what's highlighted here.
-  const path = usePath();
-  const onMap = onMapPage(path);
-  const [mapSel, setMapSel] = useState<number | null>(null);
-  useEffect(() => {
-    const on = (e: Event) => setMapSel((e as CustomEvent<number | null>).detail);
-    window.addEventListener(MAP_SELECTED, on);
-    return () => window.removeEventListener(MAP_SELECTED, on);
-  }, []);
-  const activeId = onMap ? mapSel : p.activeId;
+  const activeId = p.activeId;
   // Fetch again when notes change (a property saved, here or by someone else), a moment later.
   const changed = useMemo(() => `${p.notes.length} ${p.notes.reduce((m, n) => (n.updated_at > m ? n.updated_at : m), "")}`, [p.notes]);
   useEffect(() => {
@@ -111,7 +102,6 @@ export function Explorer(p: Props) {
   if (!tree) return <div className="muted pad">Loading…</div>;
 
   const go = (id: number) => {
-    if (onMap) return void window.dispatchEvent(new CustomEvent(MAP_SELECT, { detail: id }));
     navigate(noteUrl(p.vaultId, id));
     p.onNavigate();
   };

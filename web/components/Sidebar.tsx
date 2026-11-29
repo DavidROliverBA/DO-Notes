@@ -16,7 +16,6 @@ import { moveItem, moveToPicker, otherVaults, sendToVault } from "../lib/moving"
 import { provide } from "../lib/commands";
 import { noteUrl, navigate, usePath } from "../lib/router";
 import { typeUrl, useTypes } from "../lib/types";
-import { graphUrl } from "../lib/graph";
 import { useBookmarks } from "../lib/bookmarks";
 import { removeSearch, useSavedSearches } from "../lib/savedSearches";
 import { useTreeDrag } from "../lib/useTreeDrag";
@@ -81,6 +80,8 @@ interface Props {
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   onNewNote: (folder?: string) => void;
+  /** A new, empty board (F43). */
+  onNewBoard?: () => void;
   onNewFromTemplate: (folder?: string) => void;
   onDaily: () => void;
   onTrash: () => void;
@@ -100,7 +101,7 @@ const SORTS: { id: Sort; label: string }[] = [
 ];
 
 /** Tasks, bookmarks and saved searches, above the types: the things you come back to (F7). */
-function ShortcutsSection({ vaultId, notes, activeId, onNavigate, onSearch }: { vaultId: number; notes: NoteSummary[]; activeId: number | null; onNavigate: () => void; onSearch: (q: string) => void }) {
+function ShortcutsSection({ vaultId, book, notes, activeId, onNavigate, onSearch }: { vaultId: number; book: boolean; notes: NoteSummary[]; activeId: number | null; onNavigate: () => void; onSearch: (q: string) => void }) {
   const { ids } = useBookmarks();
   const { list: searches } = useSavedSearches();
   const path = usePath();
@@ -130,6 +131,20 @@ function ShortcutsSection({ vaultId, notes, activeId, onNavigate, onSearch }: { 
             <span className="type-row-name">Review</span>
           </button>
         </li>
+        <li>
+          <button className={`type-row${path === `/v/${vaultId}/check` ? " active" : ""}`} onClick={() => go(`/v/${vaultId}/check`)}>
+            <Icon name="flag" size={16} />
+            <span className="type-row-name">Check</span>
+          </button>
+        </li>
+        {book && (
+          <li>
+            <button className={`type-row${path === `/v/${vaultId}/book` ? " active" : ""}`} onClick={() => go(`/v/${vaultId}/book`)}>
+              <Icon name="book" size={16} />
+              <span className="type-row-name">Book</span>
+            </button>
+          </li>
+        )}
       </ul>
       {marked.length > 0 && (
         <>
@@ -155,9 +170,6 @@ function ShortcutsSection({ vaultId, notes, activeId, onNavigate, onSearch }: { 
                 <button className="type-row" onClick={() => onSearch(s.query)} title={`Search for ${s.query}`}>
                   <Icon name="search" size={16} />
                   <span className="type-row-name">{s.query}</span>
-                </button>
-                <button className="quiet icon-btn saved-search-graph" aria-label={`Graph of ${s.query}`} title="Show these notes in the graph" onClick={() => (navigate(graphUrl(vaultId, { search: s.query })), onNavigate())}>
-                  <Icon name="graph" size={14} />
                 </button>
                 <button className="quiet icon-btn saved-search-x" aria-label={`Remove the saved search ${s.query}`} title="Remove" onClick={() => removeSearch(vaultId, s)}>
                   <Icon name="x" size={14} />
@@ -237,11 +249,6 @@ function TypesSection({ vaultId, canWrite, onNewType, onNavigate, sort, setSort,
               Relationships
             </button>
           </div>
-        )}
-        {view === "relationships" && (
-          <button className="icon-btn" onClick={() => (navigate(`/v/${vaultId}/map`), onNavigate())} title="The map: these notes as areas you can arrange" aria-label="Open the map">
-            <Icon name="rows" size={14} />
-          </button>
         )}
         {view === "folders" && <Menu label="Sort notes" icon="list" size={14} items={() => SORTS.map((x) => ({ label: `${x.id === sort ? "✓ " : ""}${x.label}`, onSelect: () => setSort(x.id) }))} />}
       </div>
@@ -474,7 +481,6 @@ export function Sidebar(p: Props) {
                         { label: "Move to…", icon: "folder", onSelect: () => void moveToPicker(p.vault.id, { kind: "folder", path: f.path }, folderList, p.onFoldersChanged) },
                         { label: "Copy to another collection…", icon: "copy", hidden: !otherVaults(p.vault.id).length, onSelect: () => void sendToVault(p.vault.id, { kind: "folder", path: f.path }, false, p.onFoldersChanged) },
                         { label: "Move to another collection…", icon: "vault", hidden: !otherVaults(p.vault.id).length, onSelect: () => void sendToVault(p.vault.id, { kind: "folder", path: f.path }, true, p.onFoldersChanged) },
-                        { label: "Show in graph", icon: "graph", onSelect: () => (navigate(graphUrl(p.vault.id, { folder: f.path })), p.onNavigate()) },
                         { label: "Export as AI-XF bundle", icon: "download", onSelect: () => void exportAixf(p.vault.id, canWrite, f.path) },
                         { label: "Delete empty folder", icon: "trash", danger: true, hidden: f.notes.length > 0 || f.folders.size > 0, onSelect: () => void deleteFolder(f.path) },
                       ]}
@@ -569,21 +575,17 @@ export function Sidebar(p: Props) {
             <Icon name="plus" /> <span>New</span>
           </button>
         )}
+        {canWrite && p.onNewBoard && (
+          <button className="narrow-btn" onClick={p.onNewBoard} title="New board" aria-label="New board">
+            <Icon name="shapes" />
+          </button>
+        )}
         {canWrite && !converted && (
           <button className="narrow-btn" onClick={() => void newFolder()} title="New folder" aria-label="New folder">
             <Icon name="folder-plus" />
           </button>
         )}
         {canWrite && <TodayButton onDaily={p.onDaily} />}
-        <button
-          onClick={() => {
-            navigate(`/v/${p.vault.id}/graph`);
-            p.onNavigate();
-          }}
-          title="Graph view"
-        >
-          <Icon name="graph" /> <span>Graph</span>
-        </button>
       </div>
 
       <div className="tabs">
@@ -596,7 +598,7 @@ export function Sidebar(p: Props) {
       </div>
 
       <div className={`sidebar-scroll${dnd.over === "" ? " drop-root" : ""}`} data-drop="">
-        {p.tab === "files" && <ShortcutsSection vaultId={p.vault.id} notes={p.notes} activeId={p.activeId} onNavigate={p.onNavigate} onSearch={(q) => (p.setSearchQuery(q), p.setTab("search"))} />}
+        {p.tab === "files" && <ShortcutsSection vaultId={p.vault.id} book={!!p.vault.book} notes={p.notes} activeId={p.activeId} onNavigate={p.onNavigate} onSearch={(q) => (p.setSearchQuery(q), p.setTab("search"))} />}
         {p.tab === "files" && <TypesSection vaultId={p.vault.id} canWrite={canWrite} onNewType={p.onNewType} onNavigate={p.onNavigate} sort={sort} setSort={setSort} view={view} setView={setView} converted={converted} />}
         {p.tab === "files" && view === "relationships" && <Explorer vaultId={p.vault.id} notes={p.notes} activeId={p.activeId} canWrite={canWrite} onNavigate={p.onNavigate} />}
         {p.tab === "files" &&
@@ -622,9 +624,6 @@ export function Sidebar(p: Props) {
                 >
                   <span>#{t.tag}</span>
                   <span className="count">{t.count}</span>
-                </button>
-                <button className="quiet icon-btn tag-graph" aria-label={`Graph of #${t.tag}`} title={`Show #${t.tag} in the graph`} onClick={() => (navigate(graphUrl(p.vault.id, { tag: t.tag })), p.onNavigate())}>
-                  <Icon name="graph" size={14} />
                 </button>
               </li>
             ))}

@@ -11,7 +11,8 @@ export type VaultEvent =
   | { type: "folders.changed"; by: number | null }
   | { type: "vault.changed" }
   | { type: "comments.changed"; noteId: number; by: number | null }
-  | { type: "map.changed"; by: number | null };
+  | { type: "map.changed"; by: number | null }
+  | { type: "map.selected"; by: number; name: string; note: number | null };
 
 type Listener = (e: VaultEvent) => void;
 const listeners = new Map<number, Set<Listener>>();

@@ -9,7 +9,7 @@ import { useNarrow } from "../lib/useNarrow";
 import { Icon } from "../ui/Icon";
 import { Modal } from "../ui/Modal";
 import { AccountSettings, AdminSettings } from "./Account";
-import { Assistants } from "./Assistants";
+import { AgentsOnThisMac } from "./AgentsOnThisMac";
 import { CloudConnection, CloudVaultSettings, MacsSignedIn } from "./CloudLibrary";
 import { ConnectClaude } from "./ConnectClaude";
 import { GitHubAccount } from "./GitHubVault";
@@ -43,7 +43,7 @@ function Settings({ vault, user, library, onVaultChanged, onAccountChanged, init
     { id: "account", label: "Account", icon: "user", hint: "Name, password, sign out" },
     { id: "vault", label: "This collection", icon: "vault", hint: `${vault.name}: members, import, export` },
     { id: "site", label: "Website", icon: "globe", hint: "Publish this collection as a site" },
-    { id: "assistants", label: "AI assistants", icon: "sparkle", hint: "Your own AI keys and limits" },
+    { id: "assistants", label: "Agents", icon: "sparkle", hint: "An AI agent you run on this Mac" },
     { id: "connections", label: "Connections", icon: "link", hint: "Claude, Longview, Recall, GitHub, Share from iPhone" },
     ...(user.is_admin ? [{ id: "admin" as const, label: "Admin", icon: "users", hint: "Accounts and storage" }] : []),
   ];
@@ -82,7 +82,7 @@ function Settings({ vault, user, library, onVaultChanged, onAccountChanged, init
             {shown === "account" && <AccountSettings user={user} onChanged={onAccountChanged} />}
             {shown === "vault" && (vault.cloud ? <CloudVaultSettings vault={vault} /> : <VaultSettings vault={vault} user={user} onClose={closeSettings} onChanged={onVaultChanged} />)}
             {shown === "site" && (vault.cloud ? <CloudVaultSettings vault={vault} /> : <SiteSettings vault={vault} />)}
-            {shown === "assistants" && <Assistants />}
+            {shown === "assistants" && <AgentsOnThisMac />}
             {shown === "connections" && (
               <>
                 <CloudConnection />

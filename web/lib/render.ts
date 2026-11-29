@@ -5,6 +5,7 @@
 import DOMPurify from "dompurify";
 import { Marked, type Tokens } from "marked";
 import { STATUS_RE, statusColour, TOC_RE, tocHtml, WEB_LINE } from "../../src/blocks";
+import { kindsInLine } from "../../src/inlineKinds";
 import { headings, isAttachmentPath, parseFrontmatter } from "../../src/markdown";
 import type { NoteSummary } from "./api";
 import { resolveLocal } from "./links";
@@ -59,6 +60,10 @@ export function noteFileUrl(vaultId: number, path: string, from?: string): strin
   return !from && isRelativeLink(path) ? null : fileUrl(vaultId, path, from);
 }
 
+/** Where a kind in brackets may start, and a kind that ends a run of text on its line (F44). */
+const KIND_START = /[\[(][ \t]*[\p{L}\p{N}_][\p{L}\p{N}_ \-/]*::[ \t]*\[\[/u;
+const KIND_LINE = /(^|\n)[ \t]*([\p{L}\p{N}_][\p{L}\p{N}_ \-/]*?)::[ \t]*$/u;
+
 /** `notePath` is the path of the note the markdown is from, so its relative file links resolve;
  *  until it's known, `./` and `../` pictures and file links are held back (shown as plain text). */
 export function renderMarkdown(md: string, vaultId: number, notes: NoteSummary[], notePath?: string): string {
@@ -98,6 +103,23 @@ export function renderMarkdown(md: string, vaultId: number, notes: NoteSummary[]
           if (t.embed) return `<span class="note-embed" data-embed="${esc(target)}"><a class="internal-link${hit ? "" : " unresolved"}" data-target="${esc(target)}" href="${hit ? `/v/${vaultId}/n/${hit.id}` : "#"}">↪ ${esc(label)}</a></span>`;
           const cls = `internal-link${hit ? "" : " unresolved"}${t.embed ? " embed-link" : ""}`;
           return `<a class="${cls}" data-target="${esc(target)}" href="${hit ? `/v/${vaultId}/n/${hit.id}` : "#"}">${t.embed ? "↪ " : ""}${esc(label)}</a>`;
+        },
+      },
+      {
+        // (supports:: [[Survey]]): the kind said on a link (F44 step 2, src/inlineKinds.ts). The
+        // brackets go and the kind shows as a label before its links. A kind on a line of its
+        // own (`supports:: [[Survey]]`) is found by walkTokens below, and drawn here too.
+        name: "linkkind",
+        level: "inline",
+        start: (src: string) => src.match(KIND_START)?.index,
+        tokenizer(src: string) {
+          const end = src.indexOf("\n");
+          const k = kindsInLine(end < 0 ? src : src.slice(0, end)).find((x) => x.from === 0 && x.open);
+          if (!k) return;
+          return { type: "linkkind", raw: src.slice(0, k.to), key: k.key, tokens: this.lexer.inlineTokens(src.slice(k.linksFrom, k.linksTo)) };
+        },
+        renderer(t: any) {
+          return `<span class="link-kind" title="How this note relates to the link">${esc(t.key)}</span> ${t.tokens?.length ? this.parser.parseInline(t.tokens) : ""}`;
         },
       },
       {
@@ -141,6 +163,31 @@ export function renderMarkdown(md: string, vaultId: number, notes: NoteSummary[]
         },
       },
     ],
+    // A kind on a line of its own: the text before the links ends `supports:: `, and nothing
+    // but links follows on that line.
+    walkTokens(token: any) {
+      const inline: any[] | undefined = token.type === "paragraph" || token.type === "text" ? token.tokens : undefined;
+      if (!inline) return;
+      for (let i = 0; i < inline.length; i++) {
+        const t = inline[i];
+        const m = t.type === "text" && !t.tokens ? KIND_LINE.exec(t.raw) : null;
+        if (!m || !(i === 0 || m[1] || /\n$/.test(inline[i - 1].raw) || inline[i - 1].type === "br")) continue;
+        let j = i + 1;
+        let links = 0;
+        for (; j < inline.length; j++) {
+          const n = inline[j];
+          if (n.type === "wikilink" && !n.embed) links++;
+          else if (!(n.type === "text" && /^[ \t]*,?[ \t]*$/.test(n.raw))) break;
+        }
+        const after = inline[j];
+        if (!links || (after && !(after.type === "br" || (after.type === "text" && /^[ \t]*\n/.test(after.raw))))) continue;
+        const cut = m[0].length - m[1]!.length;
+        t.raw = t.raw.slice(0, t.raw.length - cut);
+        t.text = t.text.slice(0, t.text.length - cut);
+        inline.splice(i + 1, 0, { type: "linkkind", raw: m[0].slice(m[1]!.length), key: m[2]!.trim() });
+        i = j;
+      }
+    },
     renderer: {
       // ```mermaid: a placeholder holding the source, drawn by web/lib/mermaid.ts.
       code({ text, lang }: Tokens.Code) {

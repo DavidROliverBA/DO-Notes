@@ -4,7 +4,7 @@ standalone: true
 ---
 # Organising notes
 
-Use folders when a note belongs in one place, tags when it belongs to several groups, and links and [types](types.md) for everything in between. To see notes placed by their relationships instead of folders, switch the file panel to **Relationships** (see [Placing notes](placing.md)), and to lay them out side by side and draw how they connect, open [the map](map.md).
+Use folders when a note belongs in one place, tags when it belongs to several groups, and links and [types](types.md) for everything in between. To see notes placed by their relationships instead of folders, switch the file panel to **Relationships** (see [Placing notes](placing.md)), and to lay them out side by side and draw how they connect, put them on a [board](boards.md).
 
 ![The file panel with folders open](images/file-panel.webp)
 
@@ -25,7 +25,7 @@ Use folders when a note belongs in one place, tags when it belongs to several gr
 - **Undo** in the message afterwards takes the copies away (to Trash in the other collection) and, after a move, brings the originals back.
 - You need to be able to edit the other collection. To move, you need to be able to edit this one too; a viewer can still copy.
 
-The [AI assistant](ai.md) can do this when you ask it.
+An [AI agent](ai.md) can do this when you ask it.
 
 ## Tags
 

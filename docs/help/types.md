@@ -58,6 +58,54 @@ A note can have an `id`: a short name made from its title, such as `kitchen-exte
 
 A new note gets one when it's named. It's written into the note's properties but kept out of sight: the properties panel and reading view don't show it, and **Copy the note's id** in the note's ⋯ menu, under **Share & export** (or `⌘K`) copies it. Daily notes, type notes and boards don't get one, and a note that already says its own keeps it. Notes from before get theirs the first time the collection is exported as an AI-XF bundle. To stop new notes getting one, turn off **Give new notes an id** in Settings → This collection, under Export.
 
+### Knowledge fields
+
+Every type carries five fields that say what a note is worth to a reader, a person or an AI agent. They're the ones the [OKF](https://github.com/open-knowledge-format/open-knowledge-format) and AI-XF formats read, under the same names, so the note's file is already in those formats.
+
+| Field | What to put |
+| --- | --- |
+| `description` | One sentence saying what the note is |
+| `status` | `draft`, `stable` or `deprecated`. Empty means stable |
+| `sources` | Where it came from: a web address, a Markdown link to one, or a `[[note]]` |
+| `stale_after` | The date after which it shouldn't be trusted without a check |
+| `provenance` | Two menus: how sure (high, medium, low), and the kind of source (primary: first hand; secondary: from a document; synthesis: put together from several; external: brought in) |
+
+They show empty in a typed note's properties until you fill one in, and nothing is written into the note before then. A type that has a `status` of its own, such as a Project's *Planned, Active, Done*, keeps it.
+
+**Types you already had** don't change by themselves. Settings → This collection → **Knowledge fields** (owners) lists what each type would gain, then adds them. **Take the fields back off** undoes that for 30 days; what notes say in the fields stays.
+
+#### Having an agent fill them in
+
+A note's ⋯ menu has a **Knowledge** group, and ⌘K finds the same commands. Each hands the job to your [agent](ai.md) in the side panel:
+
+- **Fill in knowledge fields…** asks for a description, a status, which of the things the note cites are its sources, and a `stale_after` when the note itself says when it expires, for the fields that are empty.
+- **Suggest relationships…** asks the agent to read the note and the notes around it and propose relationships by kind (*depends on*, *supports*, *contradicts*…), adding the ones you agree to.
+
+You see each thing the agent does, and the note's History has the text before.
+
+#### Verified
+
+**Mark as verified** (⋯ → Knowledge) records that you have checked the note: who, and when, in a `verified` property, as OKF writes it. The note then says **Reviewed** beside its type.
+
+**Check against sources…** asks your agent to read the note and the sources it names, and say whether they bear it out, listing anything they contradict or don't support. If all of it stands, the agent marks the note as checked by its model, which shows as **Checked** beside the type, not as reviewed by you.
+
+When the note's text or properties change afterwards, it says **Changed since verified** until it's marked again, and it no longer counts as reviewed or checked: a check covers the text that was read, not what was written after. Marked again, only the checks made since the last change count, so an agent's check after an edit shows as **Checked**, even if you reviewed an earlier version. **Take the last verification back** removes the latest one.
+
+#### Checking the whole collection
+
+**Check** in the file panel (or **Check this collection** in `⌘K`) reads every note's knowledge fields and lists the ones that need looking at:
+
+- **Past their stale-after date**: the day the note gave has come.
+- **Changed since verified**: the text or properties have changed since the note was marked.
+- **Verified somewhere else**: the note arrived already marked as verified (from an import, say), so a change since can't be told. Mark it as verified here and it's watched from then on.
+- **Deprecated, but still linked to**: its status is *deprecated*, and notes that aren't deprecated still link to it.
+- **Contradictions**: pairs of notes where one says it *contradicts* the other, in a property or on a link in the text.
+- **No description** and **Never verified**: everything else. Daily notes are left out of these two.
+
+A list with nothing in it isn't shown. Choose a note to open it. The check reads what the notes already say; it asks no agent and costs nothing.
+
+**Ask your agent to work through these**, under a list, opens your agent in the side panel with a request for that list: it fetches the list and works through the notes five at a time.
+
 ### Relationships between any notes
 
 Any note, typed or not, can say how it relates to another: a page is *part of* a guide, a plan *depends on* a budget, a new policy *supersedes* an old one. Click **Add relationship…** under the properties (or press ⌘K, or type `/` in the note). The relationship builder reads as one sentence: **this note**, **how it's related**, **the other note**. Type in each box to filter its list, use the arrow keys and Enter to choose, and focus moves on to the next box; notes this one already links to come first. The sentence underneath says the whole relationship as it changes, and a screen reader reads it out. **Add** saves it, and **Undo** in the message takes it back.
@@ -103,6 +151,22 @@ To add your own, such as *comes before*, make a note called **Relationships** at
 
 They're offered first in the relationship builder, and the other note shows yours under the other direction's name: Loft lists Roof under *comes after*. A type's own relations (a Meeting's *attendees*) are offered too. The note travels with the collection's files, and an AI-XF export carries your kinds with both their names, so they come back on import.
 
+#### On the link, in the text
+
+A relationship can also be said where the link is written, instead of as a property. Put the kind and two colons before the link, in round or square brackets:
+
+```markdown
+The budget (supports:: [[Survey]]) and so holds.
+
+depends-on:: [[Quote]], [[Roof plan]]
+```
+
+The first is in a sentence; the second is a line of its own, which needs no brackets and can name several notes. Away from the line you're typing on, the brackets and colons are hidden and the kind shows as a small label before the link: *supports* Survey. Reading view shows the same.
+
+You don't have to type it. Put the cursor in a link and tap **Kind…** beside **Open ↗**, then choose from the list; a link that has a kind shows it there instead (**supports ▾**), to change it or choose **No kind**. Or tick **On the link in the text** in the relationship builder: the note's link to the other note takes the kind, and if the text has no link to it yet, a line is added at the end.
+
+A kind in the text counts exactly as a property does: it's listed in the side panel (marked *in the text*), places the note in the explorer, draws an arrow on a board, and goes out as a typed link in an AI-XF bundle. Only a field whose whole value is links counts; `rating:: 5` is left to [queries](queries.md), which read every `key:: value`. Code is left alone. On a published website the text shows as you wrote it, brackets and all.
+
 #### A note's relationships, in the side panel
 
 **Relationships** in the side panel lists every relationship a note has, both the ones it holds and the ones other notes hold about it, each in its own words from this note: on Loft, Roof is under *comes after*; on Roof, Loft is under *comes before*. Each kind's two directions sit together. Click a note to open it, or **Add relationship…** at the bottom to make one.
@@ -113,6 +177,8 @@ The **⋯** beside each one changes it, by mouse or keyboard (Tab to it, Enter, 
 - **Swap** turns it round: *Loft comes after Roof* becomes *Loft comes before Roof*.
 - **Reverse** keeps the same relationship but writes it into the other note, under the other direction's name: `comes-before: [[Loft]]` in Roof becomes `comes-after: [[Roof]]` in Loft. Use it when the relationship belongs with the other note. A type's own relations, which have no name the other way round, stay where they are.
 - **Remove** takes it out.
+
+A relationship said on a link in the text is marked *in the text*. **Take the kind off** leaves the link where it is, as a plain link; **Swap** and **Reverse** take the kind off here and write a property in the other note; **Change…** keeps it in the text if **On the link in the text** stays ticked.
 
 Each says what it did, and **Undo** in that message puts both notes back as they were.
 

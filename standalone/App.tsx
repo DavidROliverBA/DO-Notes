@@ -8,6 +8,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { applyCanvasDiff, canvasFromDoc, emptyCanvas, isCanvasPath, parseCanvas, serialiseCanvas } from "../src/canvas";
 import { findWikiLinks, headings, isAttachmentPath, normalisePath } from "../src/markdown";
 import type { NoteSummary, Vault } from "../web/lib/api";
 import { toggleBookmark, isBookmarked, loadBookmarks, useBookmarks } from "../web/lib/bookmarks";
@@ -16,7 +17,6 @@ import { refreshDataview } from "../web/lib/dataview";
 import { useFullWidth, setFullWidth } from "../web/lib/editorWidth";
 import { hydrate } from "../web/lib/embeds";
 import { setFocusMode, useFocusMode } from "../web/lib/focusMode";
-import { graphUrl } from "../web/lib/graph";
 import { openHelp } from "../web/lib/help";
 import { resolveLocal } from "../web/lib/links";
 import { coverSrc, emojiIcon } from "../web/lib/look";
@@ -25,9 +25,10 @@ import { navigate, noteUrl, parseRoute, usePath } from "../web/lib/router";
 import { loadSavedSearches, removeSearch, saveSearch, useSavedSearches } from "../web/lib/savedSearches";
 import { pickTemplate } from "../web/lib/templateActions";
 import { addDays, dailyDate, dailyPath, dailyTemplatePath, defaultDaily, fillTemplate, formatDate, isoDay } from "../web/lib/templates";
+import { Board } from "../web/components/Board";
 import { CommandPalette } from "../web/components/CommandPalette";
 import { Editor, type EditorHandle } from "../web/components/Editor";
-import { Graph } from "../web/components/Graph";
+import { Explorer } from "../web/components/Explorer";
 import { HelpHost } from "../web/components/Help";
 import type { Mode } from "../web/components/NoteView";
 import { QuickSwitcher } from "../web/components/QuickSwitcher";
@@ -48,8 +49,9 @@ offerOnly([
   ...["bold", "italic", "strikethrough", "highlight", "code", "link", "colour"].map((i) => `format.${i}`),
   ...["source", "live", "split", "read", "bookmark", "unbookmark", "copylink", "rename", "icon", "cover", "foldheadings", "unfold", "wide", "narrow", "move"].map((i) => `note.${i}`),
   "create.note",
+  "create.board",
   "create.template",
-  ...["today", "find", "search", "tasks", "graph", "graph.here"].map((i) => `go.${i}`),
+  ...["today", "find", "search", "tasks"].map((i) => `go.${i}`),
   ...["files", "focus", "unfocus", "fullwidth", "normalwidth", "theme.auto", "theme.light", "theme.dark", "spelling.off", "spelling.on", "panel"].map((i) => `view.${i}`),
   "help.open",
   "help.shortcuts",
@@ -151,6 +153,17 @@ export function App() {
     }
   }
 
+  // A board is a `.canvas` file in the folder (JSON Canvas), as Obsidian and the app keep them.
+  async function newBoard(folder = "") {
+    const name = await promptDialog({ title: "New board", label: "Name", value: "Untitled board", action: "Create" });
+    if (!name) return;
+    try {
+      openNote(await vault.createNote(`${folder ? `${folder}/` : ""}${name.replace(/\.canvas$/i, "")}.canvas`, serialiseCanvas(emptyCanvas())));
+    } catch (e) {
+      toastError(e);
+    }
+  }
+
   async function newFromTemplate() {
     try {
       const picked = await pickTemplate(vault.vaultId(), vault.allNotes());
@@ -204,8 +217,6 @@ export function App() {
     canWrite: true,
     findNote: () => setSwitcher(true),
     search: () => search(),
-    graph: () => go(graphUrl(vid)),
-    graphHere: activeId ? () => go(graphUrl(vid, { note: activeId })) : null,
     tasks: () => go(`/v/${vid}/tasks`),
     journal: noop,
     home: noop,
@@ -214,6 +225,7 @@ export function App() {
     newFromTemplate: () => void newFromTemplate(),
     newTyped: noop,
     newType: noop,
+    newBoard: () => void newBoard(),
     saveLink: noop,
     isAdmin: false,
     trash: noop,
@@ -228,7 +240,6 @@ export function App() {
     askAi: noop,
     importDayOne: noop,
     reflect: noop,
-    addAssistant: noop,
     exportHref: "",
     vaultId: 0,
     folders: false,
@@ -283,7 +294,7 @@ export function App() {
   }
 
   const active = notes.find((n) => n.id === activeId);
-  const page = here?.page === "graph" || here?.page === "tasks" ? here.page : null;
+  const page = here?.page === "tasks" ? here.page : null;
   const showRight = right && !!active && !page;
   const cls = `app${focus && active ? " focus-mode" : ""}${fullWidth ? " full-width" : ""}${left ? " left-open" : ""}${showRight ? " right-open" : ""}${ready ? " ready" : ""}`;
   const asVault: Vault = { id: vid, name: vault.vaultName(), role: "editor", note_count: notes.length, member_count: 1 };
@@ -299,22 +310,22 @@ export function App() {
         setQuery={setQuery}
         onOpen={openNote}
         onGo={go}
+        onNewBoard={() => void newBoard()}
         onToday={() => void daily()}
         onNewNote={(f) => void newNote(f)}
         onAdd={() => setAdding(true)}
         onSwitch={(id) => (vault.switchTo(id), opened())}
         onClose={(id) => void close(id)}
         onSearch={search}
+        onNavigated={() => narrow() && setLeft(false)}
       />
       {narrow() && (left || showRight) && <div className="scrim" onClick={() => (setLeft(false), setRight(false))} />}
-      {page === "graph" ? (
-        <main className="main">
-          <Graph vaultId={vid} vaultName={vault.vaultName()} notes={notes} leftOpen={left} onToggleLeft={() => setLeft((v) => !v)} rightOpen={false} onToggleRight={noop} />
-        </main>
-      ) : page === "tasks" ? (
+      {page === "tasks" ? (
         <main className="main">
           <TasksPage vault={asVault} notes={notes} leftOpen={left} onToggleLeft={() => setLeft((v) => !v)} rightOpen={false} onToggleRight={noop} onNavigate={() => narrow() && setLeft(false)} />
         </main>
+      ) : active && isCanvasPath(active.path) ? (
+        <BoardScreen key={active.id} note={active} notes={notes} leftOpen={left} onToggleLeft={() => setLeft((v) => !v)} onOpenLink={(t) => void openLink(t)} onDeleted={() => navigate(`/v/${vid}`)} />
       ) : active ? (
         <NoteScreen
           key={active.id}
@@ -549,24 +560,37 @@ function buildTree(notes: NoteSummary[]): Tree {
   return root;
 }
 
+const VIEW_KEY = "cp-standalone-view";
+
 function Sidebar(p: {
   notes: NoteSummary[];
   activeId: number | null;
-  page: "graph" | "tasks" | null;
+  page: "tasks" | null;
   tab: "files" | "search" | "tags";
   setTab: (t: "files" | "search" | "tags") => void;
   query: string;
   setQuery: (q: string) => void;
   onOpen: (n: NoteSummary) => void;
   onGo: (url: string) => void;
+  onNewBoard: () => void;
   onToday: () => void;
   onNewNote: (folder?: string) => void;
   onAdd: () => void;
   onSwitch: (id: number) => void;
   onClose: (id: number) => void;
   onSearch: (q: string) => void;
+  /** A note was opened from the panel: a phone closes the drawer. */
+  onNavigated: () => void;
 }) {
   const tree = useMemo(() => buildTree(p.notes), [p.notes]);
+  // Notes by folder, or by their relationships (F42's explorer, the same one the library has).
+  const [view, setViewState] = useState<"folders" | "relationships">(() => (localStorage.getItem(VIEW_KEY) === "relationships" ? "relationships" : "folders"));
+  const setView = (v: "folders" | "relationships") => {
+    setViewState(v);
+    try {
+      localStorage.setItem(VIEW_KEY, v);
+    } catch {}
+  };
   const [openFolders, setOpenFolders] = useState<Set<string>>(() => new Set());
   // Typing doesn't change the note list, so the footer follows the save status on its own.
   useSyncExternalStore(vault.subscribeStatus, vault.statusVersion);
@@ -686,8 +710,8 @@ function Sidebar(p: {
         <button onClick={p.onToday} title="Today's note, in Daily/">
           <Icon name="calendar" size={16} /> Today
         </button>
-        <button onClick={() => p.onGo(graphUrl(vid))} title="Graph view" className={p.page === "graph" ? "on" : ""}>
-          <Icon name="graph" size={16} /> Graph
+        <button onClick={p.onNewBoard} title="New board: cards, groups and arrows, kept as a .canvas file">
+          <Icon name="graph" size={16} /> Board
         </button>
       </div>
       <div className="tabs">
@@ -734,9 +758,6 @@ function Sidebar(p: {
                           <Icon name="search" size={16} />
                           <span className="type-row-name">{s.query}</span>
                         </button>
-                        <button className="quiet icon-btn saved-search-graph" aria-label={`Graph of ${s.query}`} title="Show these notes in the graph" onClick={() => p.onGo(graphUrl(vid, { search: s.query }))}>
-                          <Icon name="graph" size={14} />
-                        </button>
                         <button className="quiet icon-btn saved-search-x" aria-label={`Remove the saved search ${s.query}`} title="Remove" onClick={() => removeSearch(vid, s)}>
                           <Icon name="x" size={14} />
                         </button>
@@ -746,7 +767,23 @@ function Sidebar(p: {
                 </>
               )}
             </div>
-            {p.notes.length ? <ul className="tree">{render(tree, 0)}</ul> : <div className="muted pad">No notes yet. Make one with New note.</div>}
+            <div className="section-head folders-head">
+              <div className="tree-switch" role="group" aria-label="Show notes by">
+                <button type="button" aria-pressed={view === "folders"} onClick={() => setView("folders")}>
+                  Folders
+                </button>
+                <button type="button" aria-pressed={view === "relationships"} onClick={() => setView("relationships")} title="Notes placed by their relationships: part of, depends on…">
+                  Relationships
+                </button>
+              </div>
+            </div>
+            {view === "relationships" ? (
+              <Explorer vaultId={vid} notes={p.notes} activeId={p.activeId} canWrite={writes} onNavigate={p.onNavigated} />
+            ) : p.notes.length ? (
+              <ul className="tree">{render(tree, 0)}</ul>
+            ) : (
+              <div className="muted pad">No notes yet. Make one with New note.</div>
+            )}
           </>
         )}
         {p.tab === "search" && <Search notes={p.notes} query={p.query} setQuery={p.setQuery} onOpen={p.onOpen} />}
@@ -821,6 +858,69 @@ function Search(p: { notes: NoteSummary[]; query: string; setQuery: (q: string) 
         ))}
       </ul>
     </div>
+  );
+}
+
+// ── a board ───────────────────────────────────────────────────────────────────────────
+
+// The board's own commands aren't in ⌘K here (offerOnly, above): its toolbar has them all.
+const noBoardActions = () => {};
+
+/** A board (F43 step 7): a `.canvas` file drawn with the app's own board, on a document kept in
+ *  this tab. Each change is written to the file as JSON Canvas; a change to the file from
+ *  outside is patched in by card, so what's being moved here isn't thrown away. Notes show on
+ *  their cards and open from them; they're written in their own page, not on the card. */
+function BoardScreen(p: { note: NoteSummary; notes: NoteSummary[]; leftOpen: boolean; onToggleLeft: () => void; onOpenLink: (target: string) => void; onDeleted: () => void }) {
+  const id = p.note.id;
+  const { doc, awareness } = useMemo(() => {
+    const doc = new Y.Doc();
+    applyCanvasDiff(doc, parseCanvas(vault.getNote(id)?.content ?? "") ?? emptyCanvas());
+    return { doc, awareness: new Awareness(doc) };
+  }, [id]);
+  useEffect(() => {
+    let fromFile = false;
+    const save = () => !fromFile && vault.setContent(id, serialiseCanvas(canvasFromDoc(doc)));
+    doc.on("update", save);
+    const stop = vault.subscribeStatus(() => {
+      const text = vault.getNote(id)?.content;
+      const next = text === undefined ? null : parseCanvas(text);
+      if (!next || serialiseCanvas(next) === serialiseCanvas(canvasFromDoc(doc))) return;
+      fromFile = true;
+      applyCanvasDiff(doc, next);
+      fromFile = false;
+    });
+    return () => (doc.off("update", save), stop(), awareness.destroy());
+  }, [doc]);
+  const folder = p.note.path.includes("/") ? p.note.path.replace(/\/[^/]+$/, "") : "";
+  async function remove() {
+    if (!(await confirmDialog({ title: `Delete “${p.note.title}”?`, message: "The board's file is removed from the folder. The notes on it stay.", action: "Delete", danger: true }))) return;
+    try {
+      await vault.deleteNote(id);
+      p.onDeleted();
+    } catch (e) {
+      toastError(e);
+    }
+  }
+  return (
+    <main className="main">
+      <div className="note-view">
+        <header className="note-header">
+          <PanelToggle side="left" open={p.leftOpen} onToggle={p.onToggleLeft} />
+          <div className="note-heading">
+            {folder && <div className="note-folder">{folder}</div>}
+            <h1 className="note-title">
+              <Icon name="graph" /> {p.note.title}
+            </h1>
+          </div>
+          <div className="note-actions">
+            <Menu label="Board actions" items={[{ label: "Delete…", icon: "trash", danger: true, onSelect: () => void remove() }]} />
+          </div>
+        </header>
+        <div className="note-body board-body-wrap" data-synced>
+          <Board ydoc={doc} awareness={awareness} vaultId={vault.vaultId()} notes={p.notes} readOnly={false} ready folder={folder} path={p.note.path} onOpenLink={p.onOpenLink} onActions={noBoardActions} besideId={null} />
+        </div>
+      </div>
+    </main>
   );
 }
 
@@ -1037,7 +1137,6 @@ function NoteScreen(p: {
     trash: () => void remove(),
     pickPicture: () => picker.current?.click(),
     insertTemplate: () => void insertTemplate(),
-    askHere: noop,
     bookmark: () => void toggleBookmark(vid, p.note.id, p.note.title),
     bookmarked: isBookmarked(p.note.id),
     makeTyped: noop,

@@ -7,6 +7,7 @@
 // Shared with the browser: no server imports.
 
 import { kebabId } from "./aixfId";
+import { isCanvasPath } from "./canvas";
 import { DAILY } from "./graphParts";
 import { type Kind, nestsHow, phraseNamed, RELATIONSHIPS_NOTE } from "./relationships";
 
@@ -44,6 +45,8 @@ export interface Explorer {
   parents: Map<number, number[]>;
   /** In no place and with nothing under them, outside the lenses: the to-file list. */
   loose: number[];
+  /** Boards (`.canvas` notes), wherever they're kept (F43). */
+  boards: number[];
   daily: number[];
   inbox: number[];
   templates: number[];
@@ -144,9 +147,10 @@ export function buildExplorer(notes: ExplorerNote[], edges: ExplorerEdge[], kind
     children,
     primary,
     parents: parentList,
+    boards: ids(notes.filter((n) => isCanvasPath(n.path))),
     daily: ids(notes.filter((n) => DAILY.test(n.path))).reverse(),
     inbox: ids(notes.filter((n) => isInbox(n.path) && !isSystemNote(n.path))),
     templates: ids(notes.filter((n) => isTemplate(n.path))),
-    loose: ids(rest.filter((n) => !DAILY.test(n.path) && !isInbox(n.path) && !isTemplate(n.path))),
+    loose: ids(rest.filter((n) => !isCanvasPath(n.path) && !DAILY.test(n.path) && !isInbox(n.path) && !isTemplate(n.path))),
   };
 }

@@ -49,7 +49,7 @@ export function Connections() {
   return (
     <section className="settings-section connections">
       <h3>Connected services</h3>
-      <p className="muted">Services your assistants can read from: search them, look things up, read what you've saved. DO Notes only reads; it never changes anything in them.</p>
+      <p className="muted">Services DO Notes can read from, for the side panel's From your connections, Send to Longview and bringing things in. DO Notes only reads; it never changes anything in them.</p>
       {!state.available && <p className="notice">This server can't store tokens yet: an admin needs to set SECRETS_KEY.</p>}
       {state.connections.length > 0 && (
         <ul className="members connection-list">
@@ -165,7 +165,7 @@ function AddToken({ preset, onDone }: { preset: Preset; onDone: () => unknown })
     try {
       await api("/me/connections", { body: { preset: preset.key, address, token } });
       setToken("");
-      toast(`${preset.name} connected: ask your assistant about it`);
+      toast(`${preset.name} connected`);
       onDone();
     } catch (err) {
       toastError(err);
@@ -334,7 +334,7 @@ function AddService({ onClose, onAdded }: { onClose: () => void; onAdded: (c: Co
           {found.ok && found.signIn === "none" && !token && (
             <div className="notice warning">
               <p>
-                <b>This service doesn't ask who you are.</b> Anyone can use it, and it can't keep anything private for you. What your assistants send it (your searches) goes to it unsigned. Only
+                <b>This service doesn't ask who you are.</b> Anyone can use it, and it can't keep anything private for you. What DO Notes sends it (a note's title, when you've switched that on) goes to it unsigned. Only
                 connect it if you trust who runs it.
               </p>
               <label className="check">
@@ -450,9 +450,9 @@ function Review({ connection, onClose }: { connection: Connection; onClose: () =
         <p className="muted">Asking {connection.name} for its tools…</p>
       ) : (
         <>
-          {connection.status === "review" && <p className="notice">{connection.name} changed a tool you chose: read what it says now. Saving here lets your assistants use it again.</p>}
+          {connection.status === "review" && <p className="notice">{connection.name} changed a tool you chose: read what it says now. Saving here lets DO Notes use it again.</p>}
           {group("read", "Read", "Your assistants can use these. A search in your own words runs straight away; anything else asks you first.")}
-          {group("unknown", "Doesn't say", `${connection.name} doesn't say whether these only read. Off unless you turn one on; your assistants then ask before every use.`)}
+          {group("unknown", "Doesn't say", `${connection.name} doesn't say whether these only read. Off unless you turn one on.`)}
           {group("changes", "Changes things", `These change things in ${connection.name}. DO Notes only reads, so they can't be turned on.`)}
           {panel && (
             <fieldset className="tool-group">

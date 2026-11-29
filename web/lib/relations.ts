@@ -15,6 +15,10 @@ export interface RelationEdit {
   add?: string;
   /** A note whose link to take out, by what the link points at. */
   remove?: NoteSummary;
+  /** Said on a link in the note's text (F44), not as a property: `remove` takes the kind off
+   *  the link (which stays), and `to` gives the link to that note the kind. */
+  inText?: boolean;
+  to?: NoteSummary;
 }
 
 /** The link to write to a note: its title, or its path when another note has the same title. */
@@ -35,7 +39,31 @@ const asList = (v: unknown) => (Array.isArray(v) ? v : v === undefined || v === 
 
 /** Make the changes. Returns false when there was nothing to do (the link is there already),
  *  otherwise the Undo. */
-export async function editRelations(vaultId: number, edits: RelationEdit[]): Promise<false | (() => Promise<void>)> {
+export async function editRelations(vaultId: number, all: RelationEdit[]): Promise<false | (() => Promise<void>)> {
+  const inText = all.filter((e) => e.inText);
+  const props = all.filter((e) => !e.inText);
+  if (!inText.length) return editProps(vaultId, props);
+  const kind = (note: number, body: Record<string, unknown>) => api<{ changed: boolean; line: boolean }>(`/vaults/${vaultId}/notes/${note}/link-kind`, { method: "PATCH", body });
+  const undos: (() => Promise<unknown>)[] = [];
+  // What's taken out goes first, as it does for properties: a change is one out, then one in.
+  for (const e of inText.filter((x) => x.remove)) {
+    const r = await kind(e.note, { to: e.remove!.id, from: e.key, kind: null });
+    if (!r.changed) throw new Error("That relationship has changed since this list was shown. Look again and try once more.");
+    undos.push(() => kind(e.note, { to: e.remove!.id, kind: e.key }));
+  }
+  const undoProps = props.length ? await editProps(vaultId, props) : false;
+  if (undoProps) undos.push(undoProps);
+  for (const e of inText.filter((x) => x.to)) {
+    const r = await kind(e.note, { to: e.to!.id, kind: e.key });
+    if (r.changed) undos.push(() => kind(e.note, { to: e.to!.id, from: e.key, kind: null, drop: r.line }));
+  }
+  if (!undos.length) return false;
+  return async () => {
+    for (const u of undos.reverse()) await u();
+  };
+}
+
+async function editProps(vaultId: number, edits: RelationEdit[]): Promise<false | (() => Promise<void>)> {
   const ids = [...new Set(edits.map((e) => e.note))];
   const fms = new Map<number, Record<string, unknown>>();
   await Promise.all(ids.map(async (id) => fms.set(id, (await api<Note & { frontmatter?: Record<string, unknown> }>(`/vaults/${vaultId}/notes/${id}`)).frontmatter ?? {})));

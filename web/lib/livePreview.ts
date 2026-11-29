@@ -9,6 +9,7 @@ import { type EditorState, type Range, StateEffect, StateField, type Transaction
 import type { SyntaxNode } from "@lezer/common";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { STATUS_ALL, statusColour, TOC_RE, tocHtml, WEB_LINE } from "../../src/blocks";
+import { kindsInLine } from "../../src/inlineKinds";
 import { findWikiLinks, headings, isAttachmentPath, titleFromPath } from "../../src/markdown";
 import type { NoteSummary } from "./api";
 import { resolveLocal } from "./links";
@@ -165,6 +166,33 @@ class ImageWidget extends WidgetType {
   }
   ignoreEvent(e: Event) {
     return e.type === "mousedown" || e.type === "click";
+  }
+}
+
+const AUDIO = /\.(mp3|m4a|wav|ogg)$/i;
+/** An audio file embedded (a recording, F47): a player, as in the reading view. Its own events
+ *  stay with it, so playing and seeking don't move the cursor onto its line. */
+class AudioWidget extends WidgetType {
+  constructor(
+    readonly src: string,
+    readonly name: string,
+  ) {
+    super();
+  }
+  eq(o: AudioWidget) {
+    return o.src === this.src;
+  }
+  toDOM() {
+    const audio = document.createElement("audio");
+    audio.className = "cm-lp-audio";
+    audio.controls = true;
+    audio.preload = "metadata";
+    audio.src = this.src;
+    audio.title = this.name;
+    return audio;
+  }
+  ignoreEvent() {
+    return true;
   }
 }
 
@@ -408,6 +436,11 @@ function build(view: EditorView, cfg: LivePreviewConfig, onOpenLink: (target: st
         decos.push(Decoration.replace({ widget: new ImageWidget(fileUrl(cfg.vaultId, path, linkedFrom), path, size?.[1]) }).range(w.from, w.to));
         continue;
       }
+      if (l.embed && isAttachmentPath(path) && AUDIO.test(path)) {
+        if (!linkedFrom && RELATIVE.test(path)) continue;
+        decos.push(Decoration.replace({ widget: new AudioWidget(fileUrl(cfg.vaultId, path, linkedFrom), path.split("/").pop()!) }).range(w.from, w.to));
+        continue;
+      }
       const raw = doc.sliceString(w.from, w.to);
       const open = raw.startsWith("!") ? 3 : 2;
       const pipe = raw.indexOf("|");
@@ -418,6 +451,23 @@ function build(view: EditorView, cfg: LivePreviewConfig, onOpenLink: (target: st
       decos.push(hide.range(w.from, labelFrom));
       decos.push(Decoration.mark({ class: `cm-lp-link cm-lp-wikilink${resolved ? "" : " cm-lp-unresolved"}`, attributes: { "data-target": l.target } }).range(labelFrom, labelTo));
       decos.push(hide.range(labelTo, w.to));
+    }
+
+    // (supports:: [[Survey]]): the kind said on a link (F44 step 2). Off the line being edited,
+    // the brackets and colons go and the kind shows as a label before its links.
+    for (let pos = doc.lineAt(from).from; pos <= to; ) {
+      const line = doc.lineAt(pos);
+      if (line.text.includes("::") && !isActive(line.from)) {
+        for (const k of kindsInLine(line.text)) {
+          const at = (n: number) => line.from + n;
+          if (!free(at(k.keyFrom), at(k.keyTo)) || !line.text.slice(k.keyTo).startsWith("::")) continue;
+          if (k.open) decos.push(hide.range(at(k.from), at(k.keyFrom)));
+          decos.push(Decoration.mark({ class: "cm-lp-kind", attributes: { title: "How this note relates to the link" } }).range(at(k.keyFrom), at(k.keyTo)));
+          decos.push(hide.range(at(k.keyTo), at(k.linksFrom)));
+          if (k.open) decos.push(hide.range(at(k.linksTo), at(k.to)));
+        }
+      }
+      pos = line.to + 1;
     }
 
     // ==highlight==, and Hilo's =={red}coloured highlight== (F10)

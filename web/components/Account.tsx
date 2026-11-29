@@ -81,7 +81,6 @@ export function AccountSettings({ user, onChanged }: { user: User; onChanged: ()
         </p>
       </section>
       <Reminders />
-      <SavedArticles />
       <SignIn />
       <Passkeys />
       <section className="settings-section">
@@ -141,41 +140,6 @@ function Reminders() {
   );
 }
 
-/** Saved articles (src/summaries.ts): the assistant that summarises a Weblink's article as it's
- *  saved, or none (⋯ → Summarise article still works). */
-function SavedArticles() {
-  const [list, setList] = useState<{ id: number; name: string; provider: string; model: string }[] | null>(null);
-  const [chosen, setChosen] = useState<number | null>(null);
-  useEffect(() => {
-    Promise.all([api<{ id: number; name: string; provider: string; model: string }[]>("/me/assistants"), api<{ assistantId: number | null }>("/me/summaries")]).then(([a, s]) => {
-      setList(a.filter((x) => x.provider !== "apple"));
-      setChosen(s.assistantId);
-    }, toastError);
-  }, []);
-  if (!list) return null;
-  const save = (id: number | null) =>
-    attempt(async () => setChosen((await api<{ assistantId: number | null }>("/me/summaries", { method: "PUT", body: { assistantId: id } })).assistantId), id === null ? "Saved articles won't be summarised" : `Saved articles are summarised by ${list.find((a) => a.id === id)?.name}`);
-  return (
-    <section className="settings-section">
-      <h3>Saved articles</h3>
-      <div className="row wrap">
-        <label htmlFor="summarise-with">Summarise each article I save with</label>
-        <select id="summarise-with" value={chosen ?? ""} onChange={(e) => void save(e.target.value ? Number(e.target.value) : null)} disabled={!list.length}>
-          <option value="">No one (I'll ask)</option>
-          {list.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name} ({a.model})
-            </option>
-          ))}
-        </select>
-      </div>
-      <p className="muted">
-        A page you save from the clipper, the iPhone or ⌘K keeps its whole article. The assistant you choose reads it and adds a Summary above your Notes: a few sentences, the key points and
-        tags, using your tags where they fit. Only the article is sent, never your notes, and its spending counts towards that assistant's daily limit. {list.length ? "" : "Add an assistant in AI assistants first."}
-      </p>
-    </section>
-  );
-}
 
 interface SignInState {
   password: boolean;

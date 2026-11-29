@@ -4,18 +4,16 @@
 // (web/lib/router.ts). It provide()s the app-wide actions to web/lib/commands.ts. VaultHome, at
 // the bottom, is the vault's start page.
 
-import { MapView } from "./components/MapView";
+import { emptyCanvas, isCanvasPath, serialiseCanvas } from "../src/canvas";
+import { Beside } from "./components/Beside";
+import { besideUrl, useBesideParam } from "./lib/besideUrl";
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { normalisePath } from "../src/markdown";
 import { AiPanel, askInPanel } from "./components/AiPanel";
 import { importDayOne, weekReflection } from "./lib/journal";
 import { importFromRecall } from "./lib/recallImport";
-import { AssistantDialogHost, editAssistant } from "./components/AssistantDialog";
 import { CommandPalette, findCommands, runCommandSoon } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { Graph } from "./components/Graph";
-import { LocalGraph } from "./components/LocalGraph";
-import { graphUrl } from "./lib/graph";
 import { Icon } from "./ui/Icon";
 import { Menu } from "./ui/Menu";
 import { PanelToggle, setFilesBadge } from "./ui/PanelToggle";
@@ -35,6 +33,10 @@ import { NewTypeDialog } from "./components/NewTypeDialog";
 import { TasksPage } from "./components/TasksPage";
 import { JournalPage } from "./components/JournalPage";
 import { ReviewPage } from "./components/ReviewPage";
+import { BookPage } from "./components/BookPage";
+import { bookRequest, drawBookBoard } from "./lib/book";
+import { setHelperPort } from "./lib/agentHelper";
+import { CheckPage } from "./components/CheckPage";
 import { JournalEntryHost } from "./components/JournalEntry";
 import { BranchBar, filesBadge } from "./components/BranchBar";
 import { ChangesPage } from "./components/ChangesPage";
@@ -56,7 +58,6 @@ import { openSettings } from "./lib/settings";
 import { api, type Note, type NoteSummary, type Session, type Vault } from "./lib/api";
 import { COMMANDS, currentCtx, provide } from "./lib/commands";
 import { relativeTime, resolveLocal } from "./lib/links";
-import { loadAssistants } from "./lib/ai";
 import { claimDevice, useOnline } from "./lib/offline";
 import { createTypedNote, loadTypes, typesState } from "./lib/types";
 import { allFolders } from "./lib/move";
@@ -87,6 +88,7 @@ export function App() {
   const loadSession = useCallback(
     () =>
       api<Session>("/session").then(async (s) => {
+        setHelperPort(s.agentHelperPort);
         if (s.user) await claimDevice(s.instance, s.user.id);
         setSession(s);
       }),
@@ -149,12 +151,12 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
   const stored = (key: string) => !matchMedia(NARROW).matches && localStorage.getItem(key) !== "0";
   const [leftOpen, setLeftOpen] = useState(() => stored("cp:left"));
   const [rightOpen, setRightOpen] = useState(() => stored("cp:right"));
-  // The side panel's three tabs: the note's links and outline, its graph, and the AI assistant.
-  const [rightTab, setRightTabState] = useState<"links" | "graph" | "ai">(() => {
+  // The side panel's two tabs: the note's links and outline, and the AI assistant.
+  const [rightTab, setRightTabState] = useState<"links" | "ai">(() => {
     const t = localStorage.getItem("cp:rightTab");
-    return t === "ai" || t === "graph" ? t : "links";
+    return t === "ai" ? t : "links"; // "graph", from before the graph view went, is Links
   });
-  const setRightTab = (t: "links" | "graph" | "ai") => {
+  const setRightTab = (t: "links" | "ai") => {
     setRightTabState(t);
     localStorage.setItem("cp:rightTab", t);
   };
@@ -191,7 +193,6 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
   }, []);
   useEffect(() => {
     void loadVaults();
-    void loadAssistants().catch(() => {}); // so @name offers them at the first keystroke
   }, []);
 
   // Siri and Shortcuts (L8 step 5) open the app at /find?q=… (a note by its title, in any
@@ -223,7 +224,10 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
       const target = vaults.find((v) => v.id === last) ?? vaults.find((v) => v.home) ?? vaults[0];
       if (target) navigate(`/v/${target.id}`, true);
     }
-  }, [vaults, route.page, vaultId]);
+    // The address itself counts as well as the page it means: /find and /ask are "home" too, and
+    // going from one of them to "/" in the same moment this sent the page to its collection left
+    // it on "/" with nothing here to run again (the Siri's links test, now and then).
+  }, [vaults, route.page, vaultId, path]);
 
   useEffect(() => {
     if (vaultId) localStorage.setItem("cp:vault", String(vaultId));
@@ -284,6 +288,8 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
         if (e.type === "comments.changed") return void window.dispatchEvent(new CustomEvent("cp:comments", { detail: e.noteId }));
         // The map's order and places (F42) change nothing in the file list either.
         if (e.type === "map.changed") return void window.dispatchEvent(new CustomEvent("cp:map-changed", { detail: (e as { by?: number }).by }));
+        // Nor does what someone else has picked up on it.
+        if (e.type === "map.selected") return void (e.by !== me && window.dispatchEvent(new CustomEvent("cp:map-peer", { detail: e })));
       } catch {}
       // The lists are fetched again a moment after a change. This person's own typing is saved
       // every second or so while they write, and each save says so here too: those wait until
@@ -309,6 +315,11 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
 
   const noteId = route.page === "note" ? route.noteId : null;
   const onNoteViewNav = () => narrow && (setLeftOpen(false), setRightOpen(false));
+  // A note open beside a board (F43 step 3; a phone has no room, and opens it in the board's place).
+  const besideParam = useBesideParam();
+  const onBoard = noteId !== null && !narrow && isCanvasPath(notes.find((n) => n.id === noteId)?.path ?? "");
+  const besideNote = onBoard && besideParam !== null && besideParam !== noteId ? notes.find((n) => n.id === besideParam) : undefined;
+  const besideId = besideNote && !isCanvasPath(besideNote.path) ? besideNote.id : null;
 
   // A double tap (or a held ⌥N) must not fire a second create while the first is in flight.
   const creating = useRef(false);
@@ -329,6 +340,13 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
     },
     [vaultId, narrow],
   );
+
+  // A board (F11, back in F43): a .canvas note, named first since it starts empty.
+  const newBoard = async () => {
+    const name = await promptDialog({ title: "New board", label: "Name", placeholder: "Ideas", action: "Create" });
+    if (!name) return;
+    void createNote(`${name.replace(/\.canvas$/i, "")}.canvas`, serialiseCanvas(emptyCanvas()));
+  };
 
   const newNote = (folder?: string) => {
     const base = folder ? `${folder}/Untitled` : "Untitled";
@@ -412,7 +430,9 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
     if (!vaultId) return;
     const hit = resolveLocal(notes, target);
     if (hit) {
-      navigate(noteUrl(vaultId, hit.id));
+      // From a board (a card's title, or a link in the note beside it), a note opens beside the
+      // board, which stays in view; another board opens in its place.
+      navigate(onBoard && noteId !== null && !isCanvasPath(hit.path) ? besideUrl(vaultId, noteId, hit.id) : noteUrl(vaultId, hit.id));
       onNoteViewNav();
       return;
     }
@@ -448,6 +468,17 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
     }
   };
 
+  // A job handed to the agent in the side panel (F46 step 4, web/lib/agentAsk.ts): the panel opens on it.
+  useEffect(() => {
+    const on = (e: Event) => {
+      askInPanel(String((e as CustomEvent).detail ?? ""));
+      setRightTab("ai");
+      setRight(true);
+    };
+    window.addEventListener("cp:ask-agent", on);
+    return () => window.removeEventListener("cp:ask-agent", on);
+  }, []);
+
   // Keyboard shortcuts: ⌘O finds a note, ⌘K or ⌘P opens every command.
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
@@ -481,6 +512,12 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
       } else if (mod && !e.shiftKey && !e.altKey && (e.key === "\\" || e.code === "Backslash")) {
         e.preventDefault();
         toggleLeft();
+      } else if (e.altKey && !mod && !e.shiftKey && e.code === "KeyL" && !e.repeat) {
+        const listen = COMMANDS.find((c) => c.id === "note.listen")!;
+        if (listen.when(currentCtx())) {
+          e.preventDefault();
+          listen.run(currentCtx());
+        }
       } else if (e.altKey && e.code === "KeyN" && !e.repeat && canWrite) {
         e.preventDefault();
         newNote();
@@ -674,18 +711,27 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
       canWrite,
       findNote: () => setSwitcher(true),
       search: () => (setTab("search"), setLeft(true)),
-      graph: () => (navigate(`/v/${vault.id}/graph`), onNoteViewNav()),
-      map: () => (navigate(`/v/${vault.id}/map`), onNoteViewNav()),
-      graphHere: noteId ? () => (navigate(graphUrl(vault.id, { note: noteId })), onNoteViewNav()) : null,
       tasks: () => (navigate(`/v/${vault.id}/tasks`), onNoteViewNav()),
       journal: () => (navigate(`/v/${vault.id}/journal`), onNoteViewNav()),
       review: () => (navigate(`/v/${vault.id}/review`), onNoteViewNav()),
+      check: () => (navigate(`/v/${vault.id}/check`), onNoteViewNav()),
+      book: vault.book ? () => (navigate(`/v/${vault.id}/book`), onNoteViewNav()) : undefined,
+      bookBoard: vault.book && canWrite ? (which) => void drawBookBoard(vault.id, which, onNoteViewNav) : undefined,
+      bookAsk: vault.book
+        ? (job) => {
+            const open = noteId === null ? undefined : notes.find((n) => n.id === noteId);
+            askInPanel(bookRequest(job, open && open.type?.toLowerCase() === "chapter" ? open.title : null));
+            setRightTab("ai");
+            setRight(true);
+          }
+        : undefined,
       home: () => navigate(`/v/${vault.id}`),
       today: () => void daily(),
       newNote: () => newNote(),
       newFromTemplate: () => void newFromTemplate(),
       newTyped: (t) => void newTyped(t),
       newType: () => void newType(),
+      newBoard: () => void newBoard(),
       saveLink: () => void saveLink(),
       isAdmin: !!session.user!.is_admin,
       trash: () => setTrash(true),
@@ -696,7 +742,6 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
       importRecall: () => void importFromRecall(vault),
       importDayOne: () => void importDayOne(vault).then((done) => done && (navigate(`/v/${vault.id}/journal`), onNoteViewNav())),
       reflect: () => void reflect(),
-      addAssistant: () => void editAssistant(),
       exportHref: `/api/vaults/${vault.id}/export`,
       vaultId: vault.id,
       folders: !!session.folders,
@@ -738,7 +783,8 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
   const onNote = route.page === "note" && !!noteId;
   const branchBar = vault.git_repo && <BranchBar vault={vault} status={git} onPullRequest={() => setPrDialog(true)} onNavigate={() => narrow && setLeftOpen(false)} />;
   const tabShown = onNote ? rightTab : "ai";
-  const showRight = rightOpen && (onNote || tabShown === "ai");
+  // A note beside a board or the map sits where the side panel would be, so the panel waits until it closes.
+  const showRight = rightOpen && (onNote || tabShown === "ai") && besideId === null;
 
   return (
     <div className={`app${focus && onNote ? " focus-mode" : ""}${fullWidth ? " full-width" : ""}${online ? "" : " offline"}${ready ? " ready" : ""}${leftOpen ? " left-open" : ""}${showRight ? " right-open" : ""}${tabShown === "ai" ? " right-ai" : ""}`}
@@ -761,6 +807,7 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
         onNewNote={newNote}
+        onNewBoard={() => void newBoard()}
         onNewFromTemplate={(f) => void newFromTemplate(f)}
         onDaily={() => void daily()}
         onTrash={() => setTrash(true)}
@@ -777,37 +824,76 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
         {!narrow && branchBar}
         <ErrorBoundary key={refreshed} resetKey={path}>
         {route.page === "note" && noteId && (
-          <NoteView
-            key={noteId}
-            vaultId={vault.id}
-            noteId={noteId}
-            user={session.user!}
-            instance={session.instance}
-            cloud={!!vault.cloud}
-            notes={notes}
-            canWrite={vault.role !== "viewer"}
-            tags={tagNames}
-            folders={folderList}
-            onMoved={() => void loadNotes()}
-            onOpenLink={openLink}
-            onTag={(t) => {
-              setSearchQuery(`tag:${t}`);
-              setTab("search");
-              setLeft(true);
-            }}
-            onDeleted={() => {
-              setNotes((prev) => prev.filter((n) => n.id !== noteId)); // at once, not after the server's event
-              navigate(`/v/${vault.id}`);
-            }}
-            onOutline={(o, jump) => {
-              setOutline(o);
-              jumpRef.current = jump;
-            }}
-            leftOpen={leftOpen}
-            rightOpen={rightOpen}
-            onToggleRight={toggleRight}
-            onToggleLeft={toggleLeft}
-            onDaily={(d) => void daily(d)}
+          <Beside
+            main={
+              <NoteView
+                key={noteId}
+                vaultId={vault.id}
+                noteId={noteId}
+                user={session.user!}
+                instance={session.instance}
+                cloud={!!vault.cloud}
+                notes={notes}
+                canWrite={vault.role !== "viewer"}
+                tags={tagNames}
+                folders={folderList}
+                onMoved={() => void loadNotes()}
+                onOpenLink={openLink}
+                onTag={(t) => {
+                  setSearchQuery(`tag:${t}`);
+                  setTab("search");
+                  setLeft(true);
+                }}
+                onDeleted={() => {
+                  setNotes((prev) => prev.filter((n) => n.id !== noteId)); // at once, not after the server's event
+                  navigate(`/v/${vault.id}`);
+                }}
+                onOutline={(o, jump) => {
+                  setOutline(o);
+                  jumpRef.current = jump;
+                }}
+                leftOpen={leftOpen}
+                rightOpen={rightOpen}
+                onToggleRight={toggleRight}
+                onToggleLeft={toggleLeft}
+                onDaily={(d) => void daily(d)}
+                besideId={besideId}
+              />
+            }
+            note={
+              besideId !== null && (
+                <NoteView
+                  key={besideId}
+                  vaultId={vault.id}
+                  noteId={besideId}
+                  user={session.user!}
+                  instance={session.instance}
+                  cloud={!!vault.cloud}
+                  notes={notes}
+                  canWrite={vault.role !== "viewer"}
+                  tags={tagNames}
+                  folders={folderList}
+                  onMoved={() => void loadNotes()}
+                  onOpenLink={openLink}
+                  onTag={(t) => {
+                    setSearchQuery(`tag:${t}`);
+                    setTab("search");
+                    setLeft(true);
+                  }}
+                  onDeleted={() => {
+                    setNotes((prev) => prev.filter((n) => n.id !== besideId));
+                    navigate(besideUrl(vault.id, noteId, null));
+                  }}
+                  onOutline={() => {}}
+                  leftOpen={leftOpen}
+                  rightOpen={false}
+                  onToggleRight={() => {}}
+                  onToggleLeft={toggleLeft}
+                  onDaily={(d) => void daily(d)}
+                  beside={{ onClose: () => navigate(besideUrl(vault.id, noteId, null)), onFull: () => navigate(noteUrl(vault.id, besideId)) }}
+                />
+              )
+            }
           />
         )}
         {route.page === "tasks" && (
@@ -817,6 +903,23 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
           <JournalPage vault={vault} notes={notes} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} onNavigate={onNoteViewNav} onDaily={(d) => void daily(d)} seq={journalSeq} />
         )}
         {route.page === "review" && <ReviewPage vault={vault} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} onNavigate={onNoteViewNav} />}
+        {route.page === "book" && <BookPage vault={vault} notes={notes} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} onNavigate={onNoteViewNav} />}
+        {route.page === "check" && (
+          <CheckPage
+            vault={vault}
+            notes={notes}
+            leftOpen={leftOpen}
+            onToggleLeft={toggleLeft}
+            rightOpen={showRight}
+            onToggleRight={toggleRight}
+            onNavigate={onNoteViewNav}
+            onAsk={(text) => {
+              askInPanel(text);
+              setRightTab("ai");
+              setRight(true);
+            }}
+          />
+        )}
         {route.page === "changes" && (
           <ChangesPage vault={vault} notes={notes} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} onNavigate={onNoteViewNav} onPullRequest={() => setPrDialog(true)} />
         )}
@@ -832,8 +935,6 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
             onNavigate={onNoteViewNav}
           />
         )}
-        {route.page === "map" && <MapView vaultId={vault.id} notes={notes} canWrite={canWrite} leftOpen={leftOpen} onToggleLeft={toggleLeft} />}
-        {route.page === "graph" && <Graph vaultId={vault.id} vaultName={vault.name} notes={notes} leftOpen={leftOpen} onToggleLeft={toggleLeft} rightOpen={showRight} onToggleRight={toggleRight} />}
         {route.page === "vault" && (
           <VaultHome
             vault={vault}
@@ -869,9 +970,6 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
                 <button role="tab" aria-selected={tabShown === "links"} className={tabShown === "links" ? "on" : ""} onClick={() => setRightTab("links")}>
                   <Icon name="link" size={16} /> Links
                 </button>
-                <button role="tab" aria-selected={tabShown === "graph"} className={tabShown === "graph" ? "on" : ""} onClick={() => setRightTab("graph")}>
-                  <Icon name="graph" size={16} /> Graph
-                </button>
                 <button role="tab" aria-selected={tabShown === "ai"} className={tabShown === "ai" ? "on" : ""} onClick={() => setRightTab("ai")}>
                   <Icon name="sparkle" size={16} /> AI
                 </button>
@@ -903,7 +1001,6 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
             onDaily={(d) => void daily(d)}
           />
         )}
-        {onNote && tabShown === "graph" && showRight && <LocalGraph vaultId={vault.id} noteId={noteId!} notes={notes} onNavigate={() => narrow && setRightOpen(false)} />}
         {tabShown === "ai" && showRight && <AiPanel vaultId={vault.id} noteId={onNote ? noteId : null} notes={notes} you={session.user!.name} onOpenLink={openLink} />}
       </aside>
 
@@ -1006,7 +1103,6 @@ function Workspace({ session, reloadSession }: { session: Session; reloadSession
         }}
         onAccountChanged={reloadSession}
       />
-      <AssistantDialogHost />
     </div>
   );
 }

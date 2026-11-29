@@ -1,4 +1,3 @@
-| `share_note` | Share one note by link (as Share in the app): a read-only snapshot page anyone with the link can open; returns the full link. `stop: true` takes it down | ✓ |
 # Connect Claude to DO Notes (MCP)
 
 DO Notes runs a [Model Context Protocol](https://modelcontextprotocol.io) server at `/mcp`.
@@ -85,6 +84,25 @@ A client that can sign in (above) doesn't need a token at all.
 | `set_type` | Say what a note is and fill in its properties (choices checked) | ✓ |
 | `create_type` | Make a new type: properties, icon, colour, template | ✓ |
 | `merge_notes` | Fold a duplicate into another note, relink it, and send it to Trash | ✓ |
+| `set_knowledge_fields` | Fill in a note's OKF and AI-XF fields: `description`, `status`, `sources`, `stale_after`, and provenance (`confidence`, `source_kind`). Only the fields given change; `null` clears one | ✓ |
+| `add_relationship` | Say how one note relates to another by kind (`depends-on`, `supports`…). Goes on the link in the note's text when it links there already, else a property; `in_text` chooses. An unknown kind is refused with the collection's list | ✓ |
+| `mark_verified` | Record that the agent checked a note against its sources: adds a `verified` event naming the model (`model`), never the person | ✓ |
+| `read_board` | A board in words: each card (id, kind, name, the group it sits in, where it is) and each arrow as a sentence | |
+| `add_cards` | Put cards on a board: notes or boards already in the collection, text (optionally drawn as a `shape`: rounded, ellipse, diamond), links, empty groups. In a row under what's there, or inside a group (`in_group`), or beside a card (`near`). A new board is `create_note` with a path ending `.canvas` | ✓ |
+| `connect_cards` | Draw arrows between cards, by name or id, with a label and one or two heads | ✓ |
+| `arrange_board` | Arrange as the board's own Tidy up does: `tidy`, one `group`, or a `mind_map` from one card. Only positions change | ✓ |
+| `collection_setup` | Call first: the collection's instructions from its owner, its memory, the names of its skills, and whether it is a book | |
+| `use_skill` | Load one of the collection's skills by name: the steps its owner wrote for a job | |
+| `remember` | Keep one short line in the collection's memory note, for later conversations | ✓ |
+| `read_folder` | Every note in a folder (or the whole collection), whole and in order, a part at a time. Only where the owner has switched whole-folder reading on | |
+| `set_article_summary` | Write a saved article's summary (two or three sentences, key points, tags) into its Summary section | ✓ |
+| `set_up_book` | Set a collection up as a fiction or non-fiction book: types, kinds of relationship, notes for agents. Owners only; adds only what's missing | ✓ |
+| `draw_book_board` | Draw or bring up to date one of a book's boards: `cast` (who relates to whom) or `threads` (what runs through the chapters) | ✓ |
+| `book_chapters` | A book's chapters in order, each with the facts it records and whether they're up to date with its text; the facts a chapter records, the notes each can point at, and names with no note yet | |
+| `book_context` | A book in outline (what it tracks, every chapter with its facts), the author's rules for it, and, for a chapter you name, its full text with the chapters just before it | |
+| `set_chapter_facts` | Record what a chapter says, after reading it: a description and the collection's other chapter facts, by name. A fact its author wrote by hand is kept, and the reply says which | ✓ |
+| `check_collection` | The collection's check: notes past `stale_after`, changed since verified, verified elsewhere, deprecated but still linked to, pairs that contradict, with no description, never verified. Each list has its count and first notes (`limit`); `only` gives one list. Changes nothing | |
+| `share_note` | Share one note by link (as Share in the app): a read-only snapshot page anyone with the link can open; returns the full link. `stop: true` takes it down | ✓ |
 | `add_attachment` | Store a picture or file (base64) in the attachments folder, or a folder you name; returns its path and the Markdown to embed it | ✓ |
 | `copy_to_vault` | Copy a note or folder to another collection (with its pictures and type), or move it: the original goes to Trash | ✓ |
 
@@ -107,8 +125,7 @@ same file types (pictures: `.png`, `.jpg`, `.gif`, `.webp`, `.svg`, `.avif`, `.h
 the same check that the library has room. A picture's content must match its name (a `.png` must
 be a PNG). An SVG is kept as it is, as an uploaded one is, and, like every file, is only ever
 shown as a picture or served with a policy that runs no script. Anything else is refused with the
-reason. `add_attachment` needs write access, like the other writing tools, and is only offered
-over MCP, not to the in-app assistant.
+reason. `add_attachment` needs write access, like the other writing tools.
 A collection can be named by its id or its name, and can be left out if you have only one.
 
 ## Safety
@@ -125,5 +142,5 @@ A collection can be named by its id or its name, and can be left out if you have
   instructions…"). The guards above are what limit the damage: write access only where you
   chose it, a version saved before every change, and no deleting.
 
-The tools are defined once, in `src/tools.ts`. The in-app assistant (`@name` and the ⌘J panel)
-uses the same ones, and asks you before any change beyond the open note.
+The tools are defined once, in `src/tools.ts`. An agent started from the side panel (⌘J) on your
+Mac uses the same ones, with a token for the one collection you're in.

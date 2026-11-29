@@ -11,10 +11,8 @@ import gettingStarted from "../../docs/help/getting-started.md" with { type: "te
 import collections from "../../docs/help/collections.md" with { type: "text" };
 import writing from "../../docs/help/writing.md" with { type: "text" };
 import links from "../../docs/help/links.md" with { type: "text" };
-import graph from "../../docs/help/graph.md" with { type: "text" };
 import organising from "../../docs/help/organising.md" with { type: "text" };
 import placing from "../../docs/help/placing.md" with { type: "text" };
-import map from "../../docs/help/map.md" with { type: "text" };
 import types from "../../docs/help/types.md" with { type: "text" };
 import tasks from "../../docs/help/tasks.md" with { type: "text" };
 import journal from "../../docs/help/journal.md" with { type: "text" };
@@ -22,6 +20,7 @@ import search from "../../docs/help/search.md" with { type: "text" };
 import queries from "../../docs/help/queries.md" with { type: "text" };
 import sharing from "../../docs/help/sharing.md" with { type: "text" };
 import ai from "../../docs/help/ai.md" with { type: "text" };
+import books from "../../docs/help/books.md" with { type: "text" };
 import website from "../../docs/help/website.md" with { type: "text" };
 import macFolders from "../../docs/help/mac-folders.md" with { type: "text" };
 import macApp from "../../docs/help/mac-app.md" with { type: "text" };
@@ -51,11 +50,9 @@ export const ALL_HELP_PAGES: HelpPage[] = (
   ["collections", collections],
   ["writing", writing],
   ["links", links],
-  ["graph", graph],
   ["boards", boards],
   ["organising", organising],
   ["placing", placing],
-  ["map", map],
   ["types", types],
   ["tasks", tasks],
   ["journal", journal],
@@ -63,6 +60,7 @@ export const ALL_HELP_PAGES: HelpPage[] = (
   ["queries", queries],
   ["sharing", sharing],
   ["ai", ai],
+  ["books", books],
   ["website", website],
   ["mac-folders", macFolders],
   ["mac-app", macApp],
@@ -93,13 +91,14 @@ export function helpPageFor(target: string): HelpPage | undefined {
 
 // ── open / close ─────────────────────────────────────────────────────────────────────────
 
-/** null: closed; otherwise the page on show. */
-let open: string | null = null;
+/** null: closed; otherwise the page asked for. A new object each time it's asked, so asking for
+ *  the same page again (the Mac's Help menu, twice) still goes back to it. */
+let open: { page: string } | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((f) => f());
 
 export function openHelp(page = "index"): void {
-  open = helpPageFor(page)?.id ?? "index";
+  open = { page: helpPageFor(page)?.id ?? "index" };
   emit();
 }
 // The Mac app's Help menu (ios/Mac/CommonplaceMacApp.swift) asks for a page by event: the page's
@@ -110,7 +109,7 @@ export function closeHelp(): void {
   open = null;
   emit();
 }
-export function useHelp(): string | null {
+export function useHelp(): { page: string } | null {
   return useSyncExternalStore(
     (f) => (listeners.add(f), () => void listeners.delete(f)),
     () => open,

@@ -25,7 +25,6 @@ targets:
       - App
       - Shared
       - Intents
-      - AI
       - Local
       - Assets.xcassets
       # Folders on the device: the standalone client, built by `bun run standalone` before the
@@ -188,7 +187,6 @@ targets:
       - Mac
       - Shared
       - Intents
-      - AI
       - Local
       - Assets.xcassets
       # Folders on the device: the standalone client, built by `bun run standalone` before the

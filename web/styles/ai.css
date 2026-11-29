@@ -59,13 +59,7 @@
   font-size: var(--text-ui-sm);
   padding: 4px 8px;
 }
-.ai-inline-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  color: var(--accent);
-}
+
 .ai-cost {
   font-size: var(--text-caption);
   color: var(--faint);
@@ -163,16 +157,7 @@
   flex-direction: column;
   gap: 8px;
 }
-.ai-pending-all {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--text-ui-sm);
-}
-.ai-pending-all span {
-  flex: 1;
-  color: var(--muted);
-}
+
 .ai-change {
   display: flex;
   flex-direction: column;
@@ -192,18 +177,7 @@
   margin-top: 2px;
   color: var(--accent);
 }
-.ai-change-toggle {
-  align-self: flex-start;
-  background: none;
-  border: none;
-  padding: 0;
-  gap: 4px;
-  font-size: var(--text-small);
-  color: var(--muted);
-}
-.ai-change-toggle[aria-expanded="true"] .icon {
-  transform: rotate(90deg);
-}
+
 .ai-change .dialog-actions {
   margin-top: 0;
 }
@@ -259,29 +233,6 @@
   padding: 6px 0 14px;
   cursor: auto;
 }
-.ai-inline-host .ai-chat {
-  max-height: 460px;
-  background: var(--bg2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow);
-}
-
-/* …and on a phone, a sheet at the bottom of the note: above the keyboard, as the note is. */
-.ai-sheet {
-  flex: 0 0 auto;
-  display: flex;
-  max-height: 62%;
-  min-height: 40%;
-  background: var(--bg2);
-  border-top: 1px solid var(--line);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  box-shadow: var(--shadow);
-}
-.note-view:has(.ai-sheet) .format-bar,
-.app:has(.ai-sheet) .fab {
-  display: none;
-}
 
 /* Bring your own AI dialog */
 .assistant-form {
@@ -311,12 +262,6 @@
   flex: 1 1 180px;
 }
 
-/* the web (src/web.ts): the globe in a conversation's header, on or off, and the note on a web
-   request waiting to be allowed */
-.ai-web.on {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
 .ai-change-note {
   font-size: var(--text-ui-sm);
   margin: 4px 0 8px;

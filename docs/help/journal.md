@@ -31,7 +31,7 @@ Long walk by the harbour.
 
 You can also write entries straight into a daily note: anything under `## Journal`, as `### HH:MM` and some text, is a journal entry.
 
-The [AI assistant](ai.md) can add one too ("journal that the boiler was fixed today"). Like any change outside the open note, it shows you the entry first.
+An [AI agent](ai.md) can add one too ("journal that the boiler was fixed today").
 
 ## The journal page
 
@@ -45,7 +45,7 @@ The [AI assistant](ai.md) can add one too ("journal that the boiler was fixed to
 
 ## Reflect on this week
 
-`⌘K` → **Reflect on this week** opens your [AI assistant](ai.md) in the side panel with the last seven days of your journal (from your home collection) and a request: sum up the week, name what keeps coming up, what went well and what weighed on you, and ask you a question or two. It doesn't change any notes. Save the conversation as a note if you want to keep it.
+`⌘K` → **Reflect on this week** opens your [agent](ai.md) in the side panel with the last seven days of your journal (from your home collection) and a request: sum up the week, name what keeps coming up, what went well and what weighed on you, and ask you a question or two. It doesn't change any notes. Save the conversation as a note if you want to keep it.
 
 ## A reminder to write
 

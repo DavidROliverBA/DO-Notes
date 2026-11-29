@@ -5,13 +5,13 @@ title: Import, export and GitHub
 
 ## Import
 
-Settings → **This collection** → **Import markdown**. Pick a `.zip` of a collection, a folder, or some `.md` files. Folders, pictures and links come in as they are, and `.canvas` files become [boards](boards.md) (in a collection that uses relationships, boxes on the map). App-settings folders (names starting with `.`) are skipped.
+Settings → **This collection** → **Import markdown**. Pick a `.zip` of a collection, a folder, or some `.md` files. Folders, pictures and links come in as they are, and `.canvas` files become [boards](boards.md). App-settings folders (names starting with `.`) are skipped.
 
 If a note already exists you choose what happens: **skip** it, **overwrite** it (the old version stays in its history), or **keep both**.
 
 **Pictures found by name.** You can import a single note with its pictures picked alongside it, even if the note expects them in a folder. When a note links to a picture or file that isn't where the link says (to `diagrams/01-topology.png`, say, as a Markdown image or as `![[diagrams/01-topology.png]]`, written plainly, with `%20` for spaces or with `./` in front), and exactly one file in the import has that name, the link is changed to point at it, wherever the import put it. Links that already find their file are left exactly as they are. If two or more files in the import have that name, the link is left alone and listed in the report, so you can choose. The report also says how many links were matched this way.
 
-**From an AI agent.** Claude, connected as in [AI assistants](ai.md), can add pictures itself: it adds each one first, then writes the note with the links it gets back, so a note with diagrams needs no import at all.
+**From an AI agent.** Claude, connected as in [AI agents](ai.md), can add pictures itself: it adds each one first, then writes the note with the links it gets back, so a note with diagrams needs no import at all.
 
 ### Architecture from Floe
 
@@ -52,16 +52,18 @@ C4Context
 **Export one:** Settings → **This collection** → **Export as AI-XF bundle (.zip)**, or `⌘K` → **Export collection as AI-XF bundle**, or **Export as AI-XF bundle** in a folder's menu for just that folder. In the zip:
 
 - **Every note has an id** that never changes (see [ids](types.md)). Notes without one (older notes, or ones that came in from elsewhere) are given one first; you're told how many and asked once.
-- **Relations become typed links.** `attendees: ["[[Sam Okafor]]"]` goes out as `links: [{rel: attendees, to: sam-okafor}]`, with a link to Sam's note under **Related** at the end of the note, as AI-XF asks.
+- **Relations become typed links.** `attendees: ["[[Sam Okafor]]"]` goes out as `links: [{rel: attendees, to: sam-okafor}]`, with a link to Sam's note under **Related** at the end of the note, as AI-XF asks. A kind said on a link in the text, `(supports:: [[Survey]])`, goes out as a typed link too, and the text is left as you wrote it; importing that bundle again keeps the text and adds no property beside it.
+- **The [knowledge fields](types.md) go out as OKF writes them.** A `stale_after` date becomes that day at midnight UTC; each of `sources` becomes an address with a title (a note with a `url` gives its address; a note without becomes a *derived-from* link); a field left empty isn't written. Every note also says who last saved it and when (`generated`).
 - **A manifest and two vocabularies** say what the bundle is, and what its types and kinds of link mean. The collection keeps its manifest (`manifest.ai-xf.yaml`), so the bundle's name for itself (its namespace) stays the same each time.
-- Properties AI-XF uses for something else go under `commonplace:` (a project's `status: Active`), and come back when it's imported.
+- Properties AI-XF uses for something else go under `commonplace:` (a project's `status: Active`, or a `verified: true` written by hand), and come back when it's imported.
+- **It says it's written for OKF v0.3.** The bundle's `index.md` starts with `okf_version: "0.3"` and the collection's name (one is made, listing the notes, if the collection hasn't got one). Links between notes are written the way OKF reads them, with spaces as `%20`. A retired note (`status: deprecated`) that names what replaced it also gets `superseded_by`, the path OKF readers follow.
 
 Your notes aren't changed by an export, apart from the ids. The bundle passes the AI-XF validator at its strictest level.
 
 **Import one:** import the `.zip` as above. Commonplace sees its manifest, and:
 
 - every property comes in as it was, including `verified`, `provenance` and a tool's own;
-- typed links become relation properties again, linking to the notes in the bundle (a link to another bundle's note, `namespace/id`, waits until that bundle is imported too);
+- typed links become relation properties again, linking to the notes in the bundle (a link to another bundle's note, `namespace/id`, waits until that bundle is imported too), and a `superseded_by` path becomes a link to that note;
 - types the bundle uses that the collection hasn't got are made, so their pages work.
 
 ## Backups

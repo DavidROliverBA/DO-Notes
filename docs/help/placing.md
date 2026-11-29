@@ -20,9 +20,9 @@ A relationship is a property that links another note, such as `part-of: [[Kitche
 - **A note under two things shows under both,** with *also under …* beside it. If notes go round in a ring (A part of B, B part of A), the ring stops where it repeats, marked ↺.
 - **Any property that links a note places it,** even one that isn't a kind of relationship: `supplier: [[Howdens]]` puts the note under Howdens, in a group called *Supplier*.
 
-To see the same places as areas you can arrange, open [the map](map.md).
+To see what's part of a note as cards you can arrange, choose **Open as board** in its ⋯ menu (see [Boards](boards.md)).
 
-Below the tree, **Lenses** hold what isn't a relationship: **Daily notes**, the **Inbox**, and **Loose notes**, the notes not placed under anything yet.
+Below the tree, **Lenses** hold what isn't a relationship: **Boards**, **Daily notes**, the **Inbox**, and **Loose notes**, the notes not placed under anything yet.
 
 ## Moving is saying
 

@@ -50,13 +50,13 @@ flowchart LR
   F["File panel<br/>(left)"] --- N["The note<br/>(middle)"] --- S["Side panel<br/>(right)"]
 ```
 
-- **The file panel** (left): the collection menu, buttons for a new note, a new folder, today's note and the graph, and three tabs: **Files**, **Search** and **Tags**. Under Files are **Tasks**, your **types** and your **folders**. Your name at the bottom opens Settings, and the bin opens Trash. `⌘\` shows or hides it.
+- **The file panel** (left): the collection menu, buttons for a new note, a new folder, today's note and a new board, and three tabs: **Files**, **Search** and **Tags**. Under Files are **Tasks**, your **types** and your **folders**. Your name at the bottom opens Settings, and the bin opens Trash. `⌘\` shows or hides it.
 - **The note** (middle): its folder and title at the top, the view buttons (Live Preview, Source, side by side and Reading), the **⋯** menu for this note, and the text.
 - **The side panel** (right): the **Links** tab (outline, backlinks, outgoing links, mentions and related notes) and the **AI** tab. The button at the top right shows or hides it.
 
 **Light or dark:** the sun, moon or half-circle button at the bottom of the file panel, beside Trash, steps through **Light**, **Dark** and **Auto**. Auto follows your device's own setting. The same choice is in Settings → Account and in ⌘K ("Theme"). Each device remembers its own.
 
-To make either panel wider (handy for the graph in the side panel), drag its inner edge. Double-click the edge to put it back. With the keyboard, Tab to the edge and use the arrow keys. Each browser remembers the widths. On a phone the panels are drawers, so there's nothing to drag.
+To make either panel wider (handy for a long outline or a conversation with your agent), drag its inner edge. Double-click the edge to put it back. With the keyboard, Tab to the edge and use the arrow keys. Each browser remembers the widths. On a phone the panels are drawers, so there's nothing to drag.
 
 On a phone the two panels slide in from the sides; see [On the iPhone](iphone.md).
 

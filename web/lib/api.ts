@@ -62,6 +62,8 @@ export interface Vault {
   relationships?: boolean;
   /** New notes get an AI-XF id (F9). */
   note_ids?: boolean;
+  /** Set up for writing a book (F45, src/bookPacks.ts `readBook`). */
+  book?: unknown;
   /** Your id in the cloud library, for a cloud collection (it differs from yours here). */
   me?: number;
   /** The cloud couldn't be reached: the collection as it was last seen. */
@@ -85,10 +87,19 @@ export interface NoteSummary {
   cover?: string | null;
   width?: "wide" | "full" | null;
 }
+/** A note's trust level (F44), from its `verified` property. */
+export interface Trust {
+  tier: "unverified" | "machine-confirmed" | "human-reviewed";
+  by: string | null;
+  at: string | null;
+  /** The note has changed since it was last marked verified. */
+  changed: boolean;
+}
 export interface Note extends NoteSummary {
   vault_id: number;
   content: string;
   frontmatter: Record<string, unknown>;
+  trust?: Trust;
   version: number;
   updated_by_name: string | null;
   role: Role;
@@ -103,6 +114,8 @@ export interface Session {
   setupTokenRequired: boolean;
   allowSignup: boolean;
   search: { semantic: boolean; provider: string };
+  /** The port the agent helper on this Mac is looked for on (F46). */
+  agentHelperPort?: number;
   /** This server can keep collections in folders on the Mac (F22, the laptop kit). */
   folders?: boolean;
   /** Admins only: how full the database is (src/storage.ts). */

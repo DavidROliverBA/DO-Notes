@@ -28,7 +28,7 @@ export interface BuilderOpts {
   /** Or the kind read one way: `comes-before>`, or `comes-before<` for "comes after". */
   phrase?: `${string}${">" | "<"}`;
   /** Changing a relationship: the one to take out as this one is written. */
-  replace?: { note: number; key: string; other: NoteSummary };
+  replace?: { note: number; key: string; other: NoteSummary; inText?: boolean };
   /** Titles to offer first for the other note (the ones this note links to). */
   linked?: string[];
   /** Called with the note written to, once saved. */
@@ -82,6 +82,8 @@ function Builder({ opts }: { opts: BuilderOpts }) {
     return k ? `${k.rel}>` : null;
   });
   const [busy, setBusy] = useState(false);
+  // On the link in the text (F44) rather than as a property; as it was, when changing one.
+  const [inText, setInText] = useState(!!opts.replace?.inText);
   // An arrow's label that isn't a kind yet: typed in already, ready to add as one.
   const unknownKind = opts.kind && !phrase ? opts.kind.trim() : undefined;
   /** After a choice, on to the next box that's empty, then to Add. */
@@ -155,8 +157,8 @@ function Builder({ opts }: { opts: BuilderOpts }) {
     setBusy(true);
     try {
       const edits: RelationEdit[] = [];
-      if (opts.replace) edits.push({ note: opts.replace.note, key: opts.replace.key, remove: opts.replace.other });
-      edits.push({ note: subject.id, key: propKey(kind), add: linkFor(object, notes) });
+      if (opts.replace) edits.push({ note: opts.replace.note, key: opts.replace.key, remove: opts.replace.other, inText: opts.replace.inText });
+      edits.push(inText ? { note: subject.id, key: propKey(kind), to: object, inText: true } : { note: subject.id, key: propKey(kind), add: linkFor(object, notes) });
       const undo = await editRelations(opts.vaultId, edits);
       close();
       if (!undo) return toast(`Already: ${sentence}`);
@@ -197,6 +199,13 @@ function Builder({ opts }: { opts: BuilderOpts }) {
           {sentence || "Choose a relationship and the other note."}
         </p>
         {kind && <p className="muted small rel-meaning">{kind.hint}</p>}
+        <label className="check rel-in-text-choice">
+          <input type="checkbox" name="inText" checked={inText} onChange={(e) => setInText(e.target.checked)} />
+          <span>
+            On the link in the text
+            <span className="muted small"> {a && b && kind ? `· ${(backwards(phrase) ? b : a).title}'s link to ${(backwards(phrase) ? a : b).title} takes the kind; with no link there yet, a line is added at the end` : "· not as a property"}</span>
+          </span>
+        </label>
         <div className="dialog-actions">
           <button type="button" className="quiet" onClick={swap} disabled={!second} aria-label="Swap: read it from the other note">
             <Icon name="swap" size={16} /> Swap

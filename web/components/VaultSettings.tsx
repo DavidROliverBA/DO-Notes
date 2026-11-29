@@ -4,11 +4,13 @@
 // delete.
 
 import { FolderHubs } from "./FolderHubs";
+import { KnowledgeFields } from "./KnowledgeFields";
 import { exportAixf } from "../lib/aixf";
 import { useEffect, useRef, useState } from "react";
 import { api, type Role, type User, type Vault } from "../lib/api";
 import { navigate } from "../lib/router";
 import { AssistantSetup } from "./AssistantSetup";
+import { BookSetup } from "./BookSetup";
 import { CollectionSetup } from "./CollectionSetup";
 import { GitHubSending } from "./GitHubSending";
 import { confirmDialog, promptDialog, toast, toastError } from "../ui/overlays";
@@ -179,11 +181,14 @@ export function VaultSettings({ vault, user, onClose, onChanged }: { vault: Vaul
         </p>
       </section>
 
+      {!vault.cloud && <BookSetup vault={vault} onChanged={onChanged} />}
+
       <AssistantSetup vault={vault} onClose={onClose} />
 
       {vault.git_repo && <GitHubSending vault={vault} />}
 
       {isOwner && !vault.cloud && <FolderHubs vault={vault} onChanged={onChanged} />}
+      {isOwner && !vault.cloud && <KnowledgeFields vault={vault} onChanged={onChanged} />}
 
       <section className="settings-section">
         <h3>Members</h3>

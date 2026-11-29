@@ -1,6 +1,6 @@
 {
   "name": "commonplace",
-  "version": "0.0.83",
+  "version": "0.0.117",
   "private": true,
   "description": "A multi-user Markdown knowledge base on Postgres + pgvector, with a web UI for laptop and iPhone.",
   "author": "David Oliver",
@@ -24,6 +24,7 @@
     "test:standalone": "bun test --timeout 30000 ./test/ui/standalone.ui.ts"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.0",
     "@codemirror/autocomplete": "^6.20.3",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-css": "^6.3.1",

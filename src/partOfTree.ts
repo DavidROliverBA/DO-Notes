@@ -67,12 +67,20 @@ export function foldersFromPartOf(notes: TreeNote[]): Map<number, string> {
   return out;
 }
 
-/** One JSON Canvas board per top-level box (F42 step 7), so a collection still opens as boards in
- *  Obsidian: what's in the box laid out as on the map (Arrange on), a box inside it as a group,
- *  its notes as file cards at their exported paths, and relationships as labelled arrows. Each is
- *  marked as made from a box, so importing it back doesn't make the box twice. */
-export function boxCanvases(notes: TreeNote[], paths: Map<number, string>, saved: Map<number, { ord: number | null; x: number | null; y: number | null }>): Record<string, string> {
-  const top = notes.filter((n) => !n.path.includes("/") && /\.md$/i.test(n.path));
+export interface BoxCanvas {
+  /** The box: the hub note everything on the board is part of. */
+  root: number;
+  title: string;
+  nodes: Record<string, unknown>[];
+  edges: Record<string, unknown>[];
+}
+
+/** Each box as a board: what's in it laid out as the map did (Arrange on), a box inside it as a
+ *  group, its notes as file cards at `paths`, and relationships between them as labelled arrows.
+ *  `everywhere`: boxes in any folder (the app turning boxes into boards, F43 step 6), not only
+ *  those at the top level (an export of a collection placed by relationships). */
+export function boxCanvasList(notes: TreeNote[], paths: Map<number, string>, saved: Map<number, { ord: number | null; x: number | null; y: number | null }>, everywhere = false): BoxCanvas[] {
+  const top = notes.filter((n) => (everywhere || !n.path.includes("/")) && /\.md$/i.test(n.path));
   const ids = top.map((n) => n.id);
   const onTop = new Set(ids);
   const byId = new Map(notes.map((n) => [n.id, n]));
@@ -81,7 +89,7 @@ export function boxCanvases(notes: TreeNote[], paths: Map<number, string>, saved
   const { R } = arranged(model, false);
   const byTitle = new Map(notes.map((n) => [n.title.toLowerCase(), n.id]));
   const S = 1.5; // cards a little bigger than the map's, as Obsidian draws them
-  const out: Record<string, string> = {};
+  const out: BoxCanvas[] = [];
   for (const root of tops(model)) {
     const inside = [...subtree(model, root)].filter((id) => id !== root);
     const o = R.get(root)!;
@@ -105,7 +113,18 @@ export function boxCanvases(notes: TreeNote[], paths: Map<number, string>, saved
         }
       }
     }
-    out[`${safe(byId.get(root)!.title)}.canvas`] = JSON.stringify({ nodes, edges, commonplace: { box: byId.get(root)!.title } }, null, "\t");
+    out.push({ root, title: byId.get(root)!.title, nodes, edges });
   }
+  return out;
+}
+
+/** The file name a box's board has. */
+export const boxBoardName = (title: string) => `${safe(title)}.canvas`;
+
+/** One JSON Canvas board per top-level box (F42 step 7), so a collection still opens as boards in
+ *  Obsidian. Each is marked as made from a box, so importing it back doesn't make the box twice. */
+export function boxCanvases(notes: TreeNote[], paths: Map<number, string>, saved: Map<number, { ord: number | null; x: number | null; y: number | null }>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const b of boxCanvasList(notes, paths, saved)) out[boxBoardName(b.title)] = JSON.stringify({ nodes: b.nodes, edges: b.edges, commonplace: { box: b.title } }, null, "\t");
   return out;
 }

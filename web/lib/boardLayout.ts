@@ -74,6 +74,26 @@ export function arrange(nodes: Cards, groupId: string): void {
   g.set("height", top - gb.y + rowH.reduce((s, h) => s + h + GAP, 0));
 }
 
+/** Fit a group's frame around the cards inside it, without moving them. */
+export function fitGroup(nodes: Cards, groupId: string): void {
+  const g = nodes.get(groupId);
+  if (!g) return;
+  const gb = box(groupId, g);
+  const cards: Box[] = [];
+  nodes.forEach((m, id) => {
+    if (id === groupId) return;
+    const b = box(id, m);
+    if (b.x >= gb.x && b.y >= gb.y && b.x + b.w <= gb.x + gb.w && b.y + b.h <= gb.y + gb.h) cards.push(b);
+  });
+  if (!cards.length) return;
+  const x = Math.min(...cards.map((c) => c.x)) - GAP;
+  const y = Math.min(...cards.map((c) => c.y)) - GAP - GRID;
+  g.set("x", x);
+  g.set("y", y);
+  g.set("width", Math.max(...cards.map((c) => c.x + c.w)) + GAP - x);
+  g.set("height", Math.max(...cards.map((c) => c.y + c.h)) + GAP - y);
+}
+
 /**
  * A mind map from one card: what it's joined to (by arrows either way) fans out to its right,
  * each branch below the last, its own branches further right.
@@ -125,4 +145,38 @@ export function mindMap(nodes: Cards, edges: Cards, rootId: string): void {
   };
   const r = boxes.get(rootId)!;
   place(rootId, r.x, r.y + r.h / 2 - height.get(rootId)! / 2);
+}
+
+// ── smart guides (F43) ─────────────────────────────────────────────────────────────────────
+
+export interface Frame {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+/** A guide line: `x` for an upright one, `y` for a level one, spanning `from`..`to` the other way. */
+export interface Guide {
+  x?: number;
+  y?: number;
+  from: number;
+  to: number;
+}
+
+/** Where a dragged card should sit so an edge or its middle lines up with another card's, when
+ *  one is within `tol`; and the lines to draw. Each way (across, down) takes its nearest match. */
+export function alignTo(m: Frame, others: Frame[], tol: number): { x: number; y: number; guides: Guide[] } {
+  const stops = (at: number, size: number) => [at, at + size / 2, at + size];
+  let bx: { d: number; at: number; o: Frame } | null = null;
+  let by: { d: number; at: number; o: Frame } | null = null;
+  for (const o of others) {
+    for (const a of stops(m.x, m.w)) for (const b of stops(o.x, o.w)) if (Math.abs(b - a) <= tol && (!bx || Math.abs(b - a) < Math.abs(bx.d))) bx = { d: b - a, at: b, o };
+    for (const a of stops(m.y, m.h)) for (const b of stops(o.y, o.h)) if (Math.abs(b - a) <= tol && (!by || Math.abs(b - a) < Math.abs(by.d))) by = { d: b - a, at: b, o };
+  }
+  const x = m.x + (bx?.d ?? 0);
+  const y = m.y + (by?.d ?? 0);
+  const guides: Guide[] = [];
+  if (bx) guides.push({ x: bx.at, from: Math.min(y, bx.o.y), to: Math.max(y + m.h, bx.o.y + bx.o.h) });
+  if (by) guides.push({ y: by.at, from: Math.min(x, by.o.x), to: Math.max(x + m.w, by.o.x + by.o.w) });
+  return { x, y, guides };
 }

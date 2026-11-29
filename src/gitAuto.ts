@@ -149,10 +149,14 @@ async function runLocked(vaultId: number, by?: User): Promise<Status | null> {
   const send = (c: Change) => (by ? true : !leftOut(c, mode)) && (!idleOnly || !c.updatedAt || Date.now() - +c.updatedAt >= settings.gitIdleMs);
   const due = (list: Change[]) => list.filter((c) => !c.held && c.unpushed && send(c));
   const next = !by && scheduled(g) ? nextRun(g.send_every, g.send_at, g.send_day) : g.next_run_at;
+  // The schedule as this run found it. If someone changes how changes are sent while the run is
+  // under way (a slow push), their new schedule stands: this run doesn't write its own over it.
+  // (To the millisecond: the database keeps microseconds, which a Date read from it has lost.)
+  const unchanged = sql`date_trunc('milliseconds', next_run_at) is not distinct from ${g.next_run_at}`;
 
   // Nothing to send: nothing is asked of GitHub, and no empty commit or PR.
   if (!due(await changes(vaultId, g)).length) {
-    if (!by) await sql`update vault_git set next_run_at = ${next} where vault_id = ${vaultId}`;
+    if (!by) await sql`update vault_git set next_run_at = ${next} where vault_id = ${vaultId} and ${unchanged}`;
     return by ? status(vaultId, by.id) : null;
   }
   try {
@@ -179,7 +183,8 @@ async function runLocked(vaultId: number, by?: User): Promise<Status | null> {
           ...(mode === "review" && !g2.pr_number ? { title: prTitle(g2), body: prBody(st.changes.filter((c) => !c.held)) } : {}),
         });
     }
-    await sql`update vault_git set last_error = null, next_run_at = ${next} where vault_id = ${vaultId}`;
+    await sql`update vault_git set last_error = null where vault_id = ${vaultId}`;
+    await sql`update vault_git set next_run_at = ${next} where vault_id = ${vaultId} and ${unchanged}`;
     emit(vaultId, { type: "vault.changed" });
     return status(vaultId, sender!.id);
   } catch (err) {

@@ -2,11 +2,11 @@
 
 **A Markdown knowledge base that several people can share, that works on your phone, and that you can always take with you as plain Markdown.**
 
-![DO Notes on a laptop in dark mode, with the file panel, a note with properties, tasks and a callout, and the graph in the side panel; beside it the same note on an iPhone in light mode](docs/images/hero.webp)
+![DO Notes on a laptop in dark mode, with the file panel, a note with properties, tasks and a callout, and Claude working in the side panel, asking before it writes; beside it the same note on an iPhone in light mode](docs/images/hero.webp)
 
 Write in Markdown with `[[wikilinks]]`, `#tags` and properties. Edit the same note at the same time
 as other people, with live cursors. Find anything by keyword or meaning. See how your notes connect
-on a graph. Notes live in Postgres with pgvector, and an export is a plain folder of Markdown files
+on a board. Notes live in Postgres with pgvector, and an export is a plain folder of Markdown files
 that other Markdown editors open as they are.
 
 ## Highlights
@@ -17,9 +17,9 @@ that other Markdown editors open as they are.
 | 📚 **Your library** | Name it after yourself or your team ("David's Library"). It holds **collections**, each a separate set of notes with its own members: one for home, one for work, one shared with the team. |
 | 👥 **Together** | Live co-editing (Yjs CRDTs), shared collections with owner, editor and viewer roles, invitations, and version history with a diff. Offline edits merge cleanly when you reconnect. |
 | 🧩 **Types** | Say what a note *is* (Person, Meeting, Book), give it a form and a template, and see every note of that type as a table, cards or a list. Stored as plain properties in the Markdown. |
-| 🕸️ **Graph** | Type icons and colours, links labelled with the property they come from, filters, a graph of the open note in the side panel, and a timeline that plays your collection month by month. |
+| 🕸️ **Related notes** | Any note with everything around it as a board: what it links to on one side, what links to it on the other, arrows labelled with the kind of relationship. Step outwards from any card with **Add related notes** |
 | 🔎 **Find** | Full-text, fuzzy and semantic search, fused into one list; related notes; Dataview queries (`TABLE`, `LIST`, `TASK`, `CALENDAR`, and `dataviewjs` in a sandbox). |
-| 🤖 **Your own AI** | Bring an Anthropic, OpenAI, relaxAI or compatible key. It searches your notes, writes and files pages, and asks before it changes anything. Costs shown in £, with a daily limit. Or connect Claude over MCP. |
+| 🤖 **Your own AI agent** | DO Notes calls no AI itself. An agent you run (Claude, or any other that speaks ACP) works in the side panel on your Mac, and any agent can use your notes over MCP: it searches, writes and files pages with the same tools, as you. |
 | 🐙 **GitHub** | Open a repository of Markdown as a collection. Your edits become a branch, with Review changes, Update from main and Open pull request, sent automatically if you like. |
 | 🌍 **Publish** | Turn a collection, or chosen folders, into a website with a page list, contents, backlinks and tag pages. It's a snapshot, so later edits stay private until you publish again. |
 | 📱 **iPhone** | Installs to the home screen, works offline, has a formatting bar above the keyboard, and has a Save to DO Notes shortcut in the share sheet. |
@@ -69,8 +69,8 @@ restores, updates and packages everything into one file for a computer with no i
 `render.yaml` is a Blueprint: a Docker web service plus Render Postgres (which has pgvector) in
 Frankfurt, about $13 a month. It runs one instance, because live-editing rooms are held in memory.
 Render generates `SETUP_TOKEN`; copy it from the service's **Environment** tab and enter it when you
-create the first account, which becomes the admin. For bring your own AI, add `SECRETS_KEY` with
-the Environment tab's **Generate** button (it encrypts people's API keys and GitHub tokens;
+create the first account, which becomes the admin. For connections and GitHub, add `SECRETS_KEY` with
+the Environment tab's **Generate** button (it encrypts people's connection and GitHub tokens;
 changing it means everyone re-enters theirs). Signup is off after that, so add people from
 **Settings → Admin**.
 
@@ -98,7 +98,13 @@ If the embedding provider fails, search falls back to keywords and saving is nev
 - **Share from the iPhone:** Settings → Connections → Share from iPhone makes a token for an Apple
   Shortcut, so **Save to DO Notes** shows in every app's share sheet. Links, text and photos go
   to an inbox note. See [docs/IPHONE-SHORTCUT.md](docs/IPHONE-SHORTCUT.md).
-- **Keys:** `⌘K` lists every command, `⌘O` opens a note by name and `⌘J` opens the AI. The rest are
+- **Agents and Kokoro on a Mac:** an agent in the side panel (Claude, or any that speaks ACP) and
+  **Record with Kokoro** (notes saved as audio, by an open voice model on your Mac) both go
+  through a small helper. Settings → Agents shows one line to paste into Terminal, which fetches it
+  from your DO Notes: `curl -fsSL https://<your DO Notes>/agent-helper/install.sh | sh`, with
+  `-s -- --kokoro` to add Kokoro (about 750 MB). It needs [Bun](https://bun.sh). See
+  [the help page](docs/help/ai.md). **Listen** (a note read aloud) needs none of this.
+- **Keys:** `⌘K` lists every command, `⌘O` opens a note by name and `⌘J` opens your agent. The rest are
   in [the shortcuts page](docs/help/shortcuts.md).
 
 ## How it works

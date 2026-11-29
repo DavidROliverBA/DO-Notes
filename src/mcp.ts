@@ -84,7 +84,8 @@ export async function mcpRoute(req: Request): Promise<Response> {
       "WWW-Authenticate": `Bearer realm="commonplace", ${req.headers.has("authorization") ? 'error="invalid_token", ' : ""}resource_metadata="${resourceMetadataUrl(req)}"`,
     });
   }
-  const ctx: ToolCtx = { user: token.user, canWrite: token.scope === "mcp", mcp: true, origin: origin(req) };
+  // A token made for one collection (an agent started from it, F46) reaches that one only.
+  const ctx: ToolCtx = { user: token.user, canWrite: token.scope === "mcp", mcp: true, origin: origin(req), ...(token.vaultId ? { onlyVault: token.vaultId } : {}) };
 
   let body: Rpc | Rpc[];
   try {

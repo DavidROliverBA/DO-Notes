@@ -6,7 +6,8 @@
 
 import { strFromU8 } from "fflate";
 import { parse as parseYaml } from "yaml";
-import { parseFrontmatter } from "./markdown";
+import { inlineRelations } from "./inlineKinds";
+import { normaliseTarget, parseFrontmatter } from "./markdown";
 import { withProperties } from "./props";
 import { kebabId } from "./aixfId";
 import { inverseOf } from "./aixf";
@@ -14,7 +15,7 @@ import { inverseOf } from "./aixf";
 export const MANIFEST = "manifest.ai-xf.yaml";
 const RESERVED = new Set(["index.md", "log.md"]);
 /** Keys AI-XF gives a meaning, which a rel can't be written as. */
-const TAKEN = new Set(["type", "id", "title", "description", "resource", "tags", "aliases", "generated", "verified", "status", "stale_after", "sources", "usage_window", "provenance", "links", "media", "commonplace"]);
+const TAKEN = new Set(["type", "id", "title", "description", "resource", "tags", "aliases", "generated", "verified", "status", "superseded_by", "stale_after", "sources", "usage_window", "provenance", "links", "media", "commonplace"]);
 /** What a typed link may carry and still become a property; anything more keeps the links. */
 const PLAIN_LINK = new Set(["rel", "to", "by", "at"]);
 /** The `## Related` section an exporter writes to mirror its links (§6.4): just Markdown links. */
@@ -41,6 +42,14 @@ interface Concept {
 }
 
 const posixDir = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+/** A percent-encoded path read back (OKF v0.3 §6); left as written when it doesn't decode. */
+const decodePath = (p: string) => {
+  try {
+    return decodeURIComponent(p);
+  } catch {
+    return p;
+  }
+};
 function joinPath(dir: string, rel: string): string {
   const out: string[] = dir ? dir.split("/") : [];
   for (const seg of rel.split("/")) {
@@ -109,6 +118,14 @@ export function readBundle(items: { path: string; data: Uint8Array }[], prefix: 
 
   const report: BundleImport = { concepts: 0, links: 0, crossBundle: 0, unresolved: 0, types: [] };
 
+  /** The concept a path names, read as OKF v0.3 §6 does: `/` from the bundle root, any other from
+   *  the file's own folder, then (as bundles before v0.3 wrote them) from the root. */
+  const conceptAt = (from: string, to: string): Concept | undefined => {
+    const t = decodePath(to);
+    if (t.startsWith("/")) return concepts.get(joinPath("", t.slice(1)));
+    return concepts.get(joinPath(posixDir(from), t)) ?? concepts.get(joinPath("", t));
+  };
+
   /** A concept's text as it should be stored here. */
   function convert(path: string, text: string): string {
     const me = concepts.get(path);
@@ -119,6 +136,8 @@ export function readBundle(items: { path: string; data: Uint8Array }[], prefix: 
     const edits: Record<string, unknown> = {};
     const props = new Map<string, string[]>();
     let keepLinks = false;
+    const inText = Object.entries(inlineRelations(text));
+    let said = false;
     for (const l of Array.isArray(fm.links) ? (fm.links as Record<string, unknown>[]) : []) {
       const rel = typeof l?.rel === "string" ? l.rel : "";
       const to = typeof l?.to === "string" ? l.to.trim() : "";
@@ -130,8 +149,8 @@ export function readBundle(items: { path: string; data: Uint8Array }[], prefix: 
       if (to.startsWith("ai-xf://")) {
         target = `[[${to.slice(8)}]]`;
         report.crossBundle++;
-      } else if (/\.md$/i.test(to) || to.startsWith("./") || to.startsWith("../")) {
-        const c = concepts.get(joinPath(posixDir(path), to)) ?? concepts.get(joinPath("", to));
+      } else if (/\.md$/i.test(to) || to.startsWith("/") || to.startsWith("./") || to.startsWith("../")) {
+        const c = conceptAt(path, to);
         target = c ? linkTo(c) : `[[${to.replace(/\.md$/i, "")}]]`;
         if (!c) report.unresolved++;
       } else if (to.includes("/")) {
@@ -142,15 +161,26 @@ export function readBundle(items: { path: string; data: Uint8Array }[], prefix: 
         target = c ? linkTo(c) : `[[${to}]]`;
         if (!c) report.unresolved++;
       }
-      props.set(rel, [...(props.get(rel) ?? []), target]);
       report.links++;
+      // Said on a link in the text already (F44): the text is left as it was, with no property beside it.
+      if (inText.some(([k, list]) => kebabId(k) === kebabId(rel) && list.some((t) => normaliseTarget(t.slice(2, -2)) === normaliseTarget(target.slice(2, -2))))) {
+        said = true;
+        continue;
+      }
+      props.set(rel, [...(props.get(rel) ?? []), target]);
     }
     for (const [rel, targets] of props) {
       const was = fm[rel];
       const all = [...(Array.isArray(was) ? was.map(String) : typeof was === "string" ? [was] : []), ...targets].filter((t, i, a) => a.indexOf(t) === i);
       edits[rel] = all.length === 1 ? all[0] : all;
     }
-    if (props.size && !keepLinks) edits.links = null;
+    if ((props.size || said) && !keepLinks) edits.links = null;
+    // `superseded_by` (OKF v0.3 §5.4) names the replacement by path: here, a [[link]] to it, which
+    // export writes back as a path.
+    if (typeof fm.superseded_by === "string" && !/^[a-z][a-z0-9+.-]*:/i.test(fm.superseded_by)) {
+      const c = conceptAt(path, fm.superseded_by.trim());
+      if (c) edits.superseded_by = linkTo(c);
+    }
     // Properties Commonplace sent under its own name come back (a project's `status: Paused`).
     if (fm.commonplace && typeof fm.commonplace === "object" && !Array.isArray(fm.commonplace)) {
       for (const [k, v] of Object.entries(fm.commonplace as Record<string, unknown>)) edits[k] = v;
@@ -160,7 +190,7 @@ export function readBundle(items: { path: string; data: Uint8Array }[], prefix: 
     if (/^Types\//.test(path) && fm.type === "Type") edits.type = null;
     let out = Object.keys(edits).length ? withProperties(text, edits) : text;
     // The body links that only mirrored the typed links: the properties say it now.
-    if (props.size) out = out.replace(RELATED, "\n");
+    if (props.size || said) out = out.replace(RELATED, "\n");
     return out;
   }
 

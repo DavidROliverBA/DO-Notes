@@ -17,7 +17,7 @@ The app can also open a folder of Markdown notes that lives on the iPhone or in 
 - The app opens the same folder next time. **Open another folder** adds more; the list at the top of the file panel moves between them.
 - **Back to your library** (on the folders page) returns to your collections on the server.
 
-What works there is what [the standalone file](standalone.md) has: the editor, links, search, tags, tasks, the graph, templates and today's note. Sharing, history, AI and the other things a server does are in your library only.
+What works there is what [the standalone file](standalone.md) has: the editor, links, search, tags, tasks, boards, templates and today's note. Sharing, history, AI and the other things a server does are in your library only.
 
 ## Or add it to the home screen
 
@@ -53,10 +53,6 @@ The iPhone's own spell check, autocorrect and suggestions work in a note's text 
 - **Apple's Writing Tools** (on an iPhone with Apple Intelligence): select some text and choose **Writing Tools** → **Proofread** or **Rewrite**. In the app, the changes are made in place in the note.
 - **Grammarly** works in the app through the **Grammarly Keyboard**: install Grammarly from the App Store, then Settings → General → Keyboard → Keyboards → **Add New Keyboard** → Grammarly, and turn on **Allow Full Access** (it needs that to check your writing). In a note, switch to it with the 🌐 key. Grammarly's Safari extension works only in Safari, not in the app or the home-screen version.
 - **If a Grammarly fix lands in the wrong place**, usually next to **bold** text or a link, choose **Source mode** in the note's **⋯** menu: it shows every character, as the keyboard sees them.
-
-## Apple Intelligence
-
-With Apple Intelligence turned on, an assistant can use the model built into the iPhone: free, no key, and your notes go to no AI company. See *Apple Intelligence* in [AI assistants](ai.md).
 
 ## Share from other apps
 

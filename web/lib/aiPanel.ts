@@ -1,6 +1,4 @@
-// The side panel's conversation (set by AiPanel), so ⌘K can turn its web on and off without
-// the command list importing the panel.
+// The side panel's conversation, as the rest of the app needs to know of it (set by AiPanel):
+// whether an agent on this Mac is running there (F46).
 
-import type { Conversation } from "./ai";
-
-export const panel: { conv: Conversation | null } = { conv: null };
+export const panel: { agent: boolean } = { agent: false };

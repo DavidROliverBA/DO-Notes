@@ -4,6 +4,542 @@ What's been finished, newest first, with the date and the release or commit. Wha
 [BACKLOG.md](BACKLOG.md); finished designs are in [design/](design/). Releases on GitHub carry the
 same notes.
 
+- **2026-11-29** — **Anyone can install the agent helper and Kokoro** (release v0.0.117; F47
+  step 6). Settings → **Agents** shows one line to paste into Terminal on a Mac, with a tick box
+  for Kokoro: it runs `install.sh` from that DO Notes, which fetches the helper from the same
+  server (so it matches it) and installs it. No copy of the repository is needed.
+  - The server serves `/agent-helper/install.sh` (with its own address filled in),
+    `do-notes-agent.ts` and `do-notes-speak.ts`; nothing else under that path.
+  - Kokoro is a choice (`--kokoro`, about 750 MB): installed again without it, a Kokoro already
+    there is kept and updated; `remove-kokoro` takes it away. Bun is needed: if it isn't there,
+    the line says how to get it and stops.
+  - Settings says when the helper is older than the one this DO Notes serves (helper version 2),
+    and offers the line again; Record with Kokoro shows the line that adds Kokoro.
+  - The laptop kit: `./commonplace.sh helper [--kokoro]` runs the same installer from the kit.
+  - README, laptop guide, help and the helper's README say how. No app rebuild needed.
+  - A recording (any embedded audio file) is now a player in the editor too, not only in the
+    reading view.
+- **2026-11-29** — **Record with Kokoro** (release v0.0.116; F47 step 3). **⋯** → **Share &
+  export** → **Record with Kokoro…** reads a note with Kokoro, an open voice model (Apache-2.0)
+  running on the Mac, and saves it with the note as an `.m4a` in `Listen/`, played from the top.
+  - A dialog: the voice (Emma by default; British and American, best grade first, with a
+    sample), speed, the whole note, from the cursor or the selection, tables and summary in or
+    out, standard or smaller file, and how long, how big and how long to make. Recording again
+    replaces the file.
+  - The agent helper's `install` sets up `do-notes-speak.ts` beside it with `kokoro-js`; the
+    model (about 310 MB) comes the first time. The helper starts it like an agent and never
+    offers it as one. Install the helper again to add it.
+  - `POST /files` takes `replace=true`; audio files are served `no-cache`. No app rebuild needed.
+- **2026-11-29** — **Listen: notes read aloud** (release v0.0.115; F47 step 1). A speaker button
+  at the top of a note (`⌥L`; first in **⋯** on the iPhone) reads it aloud a sentence at a time,
+  from the cursor, with the sentence marked in the editor and the reading view.
+  - A bar under the note: back, play and pause, on, the voice (Enhanced and Premium first, novelty
+    voices left out), the speed, how far it has got. Stopping leaves the cursor there, so the next
+    Listen carries on from it.
+  - What's read comes from `src/speakable.ts`: the words without properties, link addresses,
+    comments, embeds, footnotes or drawn blocks; a code block is "A code block", a table a row at
+    a time. It's shared with Record with Kokoro (step 3).
+  - This step speaks with the browser's voices, which stop when the tab is in the background.
+    Apple's own speech in the apps, with the screen locked, is step 2. No app rebuild needed.
+- **2026-11-28** — **AI-XF bundles and trust follow OKF v0.3** (release v0.0.114). OKF v0.3
+  came out on 2026-11-18, now at `open-knowledge-format/open-knowledge-format`, and AI-XF v0.6
+  (proposed) moved onto it.
+  - **Trust counts only current checks.** A note changed since it was verified now reads as
+    unverified, not reviewed, until it's marked again; the chip still says **Changed since
+    verified**. Marked again, only the checks since the last change count
+    (`notes.verified_since`, a new column), and a bundle writes that moment as `generated.at`,
+    so Longview and other OKF readers count the same checks. A mark with no time is ignored.
+  - **Bundles.** The root `index.md` says `okf_version: "0.3"` and the collection's name (one is
+    made when there's none). Links under **Related** are percent-encoded rather than in angle
+    brackets. A retired note gets `superseded_by`, the path to what replaced it. `index.md` and
+    `log.md` are kept out of the concepts at every level, with frontmatter only on the root index.
+    A `verified: true` or a bare `generated` date goes under `commonplace:` and comes back on
+    import.
+  - **Import** reads `/` paths and percent-encoded ones, and turns `superseded_by` into a link.
+  - The vendored reference validator is the new one (`tools/ai-xf-validate.py`); the Testbed
+    bundle still passes at Level 3 with no warnings. No app rebuild needed.
+- **2026-11-27** — **The Mac app reaches the agent helper** (release v0.0.113). In the Mac app,
+  Settings → Agents said no helper was running when one was: a web view refuses a plain socket
+  to 127.0.0.1 from a secure page, which Chrome allows. The app now opens that socket for the
+  page and passes each message both ways (`ios/Mac/AgentBridge.swift`); pairing and tokens stay
+  between the page and the helper. Only the server's own page may ask, and only for the
+  helper's address. Needs the Mac app rebuilt. Safari itself has the same limit: use the Mac
+  app or Chrome.
+- **2026-11-27** — **The built-in assistant goes: AI by ACP and MCP only: F46 step 5** (release v0.0.112).
+  David: "lets only support ACP and MCP … remove apple too". DO Notes no longer calls an AI
+  provider. The side panel talks to an agent you run on your Mac (steps 1 to 4), and any agent
+  can use DO Notes over MCP.
+  - **Gone:** your assistants and their keys (Anthropic, OpenAI, relaxAI, compatible), their
+    prices, daily limits and usage; the assistant's web search and its Brave key; the `@name`
+    box in a note; Apple Intelligence on the iPhone and Mac; the writing-session limit for
+    books; summarising a saved article as it's saved; connected services' tools being offered
+    to the assistant. About 4,000 lines (`src/ai.ts`, `llm.ts`, `assistants.ts`, `prices.ts`,
+    `web.ts`, `outside.ts`, `bookSession.ts`, `web/lib/ai.ts`, the chat and assistant
+    components, `ios/AI/AppleModel.swift`).
+  - **The buttons** that did one thing with AI (Fill in knowledge fields, Suggest
+    relationships, Check against sources, Summarise, Quiz me, the Book page's Fill in, the
+    book's three commands, the Check page's lists) always hand the job to the agent in the side
+    panel. With no agent on this Mac, the panel says how to set one up and shows the request
+    to copy into an agent's own app.
+  - **Settings:** *AI assistants* is now **Agents** (the helper and pairing). A collection's
+    *AI assistant* is now **AI agents**: its instructions, memory, skills and whole-folder
+    reading are what an agent is given, through `collection_setup`, `use_skill`, `remember`
+    and a new tool, **`read_folder`**.
+  - **Marking a note as verified** in the app is always by you; an agent marks one itself.
+  - **Kept:** every MCP tool, the connections manager and *From your connections*, Send to
+    Longview, bringing cards in from Recall, a landscape from Floe, a book's facts, boards and
+    skills, conversations already kept in notes.
+  - The tables that held assistants, usage, the search key and writing sessions are left in
+    place, unused, for this release.
+  - The Mac and iPhone apps need rebuilding to lose the on-device model's bridge.
+- **2026-11-27** — **The buttons ask the agent: F46 step 4** (release v0.0.111).
+  - When an agent on this Mac is what the side panel is using, the buttons that asked a
+    built-in assistant for one thing send the agent a request instead, and the panel opens on
+    it: **Fill in knowledge fields**, **Suggest relationships**, **Check against sources**,
+    **Summarise** a saved article, **Quiz me**, and the Book page's **Fill in** (one chapter, or
+    all that need it). Each request names the tools for the job (`web/lib/agentAsk.ts`). The
+    book's three commands and the Check page's lists already went to the panel, so they reach
+    the agent too. With a built-in assistant chosen, the buttons work as before.
+  - With no assistant and no agent, a button now says what to do and offers the request to
+    copy, for Claude's own app with DO Notes connected.
+  - **Three tools for agents that were missing:** `set_article_summary` (a saved article's
+    summary, in its own section), `set_up_book` (set a collection up as a fiction or
+    non-fiction book; owners only) and `draw_book_board` (the cast or the threads). The last
+    two are what had to be worked around on a real book on 2026-11-27.
+- **2026-11-27** — **The agent has the collection: F46 step 3** (release v0.0.110).
+  - An agent started from the side panel is given **DO Notes's own tools for the open
+    collection**: the panel passes it this server's MCP address and a token made for that
+    conversation (`POST /api/vaults/:v/agent-token`). The token is for that one collection (no
+    other can be listed, named or copied to), lasts twelve hours, can only read if you can only
+    read, and shows in Settings → Connections as *Agent on this Mac*, where it can be revoked.
+  - With your first message the agent is told where it is and to begin with
+    **`collection_setup`**, a new tool that returns the collection's instructions, its memory
+    and the names of its skills (and that it is a book, when it is). **`use_skill`** and
+    **`remember`** are now tools for agents too. With every message it is told which note you
+    have open. None of this shows in the conversation, which holds only what you typed.
+  - An agent that can't connect to tools over HTTP says so, and works without your notes.
+  - The helper's settings can name a folder for a collection (`folders`), for one kept in a
+    folder on the Mac, so its agent works where the Markdown is.
+- **2026-11-27** — **An agent on this Mac in the side panel: F46 step 2** (release v0.0.109).
+  - Once this browser is paired with the helper, the assistant picker in the side panel lists
+    the agents it names (**Claude Agent · on this Mac**) beside your assistants. Choosing one
+    starts it and opens a conversation over ACP (`web/lib/acp.ts`, on the official
+    `@agentclientprotocol/sdk`; `web/components/AgentChat.tsx`).
+  - The panel shows the reply as it arrives, the agent's thinking folded away, each tool it
+    uses as a quiet line with its state, and its plan. When the agent asks before doing
+    something, the panel shows its own choices (allow, always allow, reject). Stop ends the
+    turn; a refusal, a cut-off reply and the agent dying are each said in words.
+  - The agent's own menus (its model, mode, effort) sit above the conversation, and its
+    commands are offered after `/`. **Save as a note** keeps what was said and done.
+  - The agent is offered no files or terminal by DO Notes, and no DO Notes tools yet: that is
+    step 3. The built-in assistants are unchanged, and stay until step 5.
+- **2026-11-27** — **Agents on this Mac: the helper, and pairing: F46 step 1** (release v0.0.108).
+  The first step of [the assistant by ACP and MCP only](design/F46.md): DO Notes is to stop
+  calling AI providers, and drive an agent you run yourself over the Agent Client Protocol.
+  Nothing about the assistant changes yet.
+  - **`agent-helper/do-notes-agent.ts`**: one file, run by launchd on your Mac, that starts an
+    agent named in its own settings file and passes its lines to a paired page over a socket on
+    127.0.0.1. A page is paired with a code; its token works only from its own address; it
+    can name an agent but never supply a command. See `agent-helper/README.md`.
+  - **Settings → AI assistants → Agents on this Mac**: whether a helper is running, pairing
+    this browser with it, and the agents it names.
+  - The page's content policy lets it reach `ws://127.0.0.1:4760` (`AGENT_HELPER_PORT` changes
+    the port) and nothing else new.
+  - For tests, a fake ACP agent built on the official library (`test/fakeAcpAgent.ts`).
+- **2026-11-26** — **Draft, critique and check a book, with a limit for each sitting: F45 step 5** (release v0.0.107).
+  - **Three skills in each pack**, as notes in the collection's skills folder, so each book can
+    rewrite them: *Draft from here*, *Critique a chapter* and *Check continuity*. Fiction's are
+    about voice, motive and what the world allows; non-fiction's about the claim, its support and
+    terms used one way. ⌘K has **Book: draft from here**, **Book: critique this chapter** and
+    **Book: check continuity**, which ask the assistant in the side panel, for the open chapter
+    when there is one. A collection set up before this gains them with **Add what's missing**.
+  - **A limit for each writing session** (`src/bookSession.ts`, new table `book_sessions`): what
+    your assistants cost in a book is added up for the sitting, and at the book's limit (£2
+    unless changed; 0 for none) they stop there until two hours have passed without a request
+    or you press **Start a new session** in Settings → This collection → Book. Chats and
+    filling in chapters' facts both count. The assistant panel shows the session's total; each
+    assistant's daily limit still applies.
+- **2026-11-26** — **A book's two boards: F45 step 4** (release v0.0.106).
+  - On the Book page and in ⌘K. **Character relationships** (non-fiction: **Concept map**): the
+    characters in a ring, a labelled arrow for each relationship their notes state, and a dashed
+    line, with a count, between two who share chapters. **Plot threads** (non-fiction: **Lines of
+    argument**): a row for each thread, the chapters that move it as cards in order, each with
+    its summary; a chapter in two threads lines up in both rows.
+  - They are ordinary boards in the Book folder (`src/bookBoards.ts`). Drawn again, a card
+    keeps where it was put and an arrow the style it was given, what you added stays, and what
+    left the book goes. Up to 60 characters and 40 threads.
+- **2026-11-26** — **The assistant starts from the whole book: F45 step 3** (release v0.0.105).
+  - In a collection that is a book, every conversation with the in-app assistant starts with
+    the book in outline (`src/bookContext.ts`): what it tracks, with a line each, and every
+    chapter in order with its facts. A chapter whose facts are missing or older than its text
+    is marked, and the assistant is told to read it first. Up to about 25,000 tokens; chapter
+    summaries shorten when a book is too long for that.
+  - **`book_context`**, for the assistant and for agents over MCP: the outline and, for a
+    chapter you name, its full text with up to three chapters before it and the next one's
+    summary. Over MCP it carries the collection's instructions too (the book's rules).
+- **2026-11-26** — **A collection set up for writing a book, and what each chapter says: F45 steps 1 and 2** (release v0.0.104).
+  David: "I want to write books with DO Notes with the help of AI … so I can write more books and
+  of differing genres". The plan and progress list is [design/F45.md](design/F45.md).
+  - **Settings → This collection → Book:** set the collection up as a **fiction** or
+    **non-fiction** book. Each choice says what it will add first. Fiction: the types Chapter,
+    Character, Place and Thread; non-fiction: Chapter, Concept and Argument; each with kinds of
+    relationship of its own, a note *What to pull out*, and the assistant's instructions (the
+    book's rules), memory, skills and whole-folder reading switched on. All of it is ordinary
+    notes (`src/bookPacks.ts`, `src/book.ts`); what's here already is left, nothing is removed,
+    and **Add what's missing** runs it again.
+  - **Give a folder's notes a type:** every note in a folder with no type becomes a Chapter (or
+    a Character, a Place…), after a question, with Undo. For a manuscript that was here already.
+  - What a chapter records is the Chapter type's own properties, so each book can change them.
+  - **The Book page** (file panel, ⌘K): the chapters in order, each with its summary and facts,
+    and whether they're up to date with its text. **Fill in** has one of your assistants read a
+    chapter and write its facts to its properties: a note by its number in a list or its name,
+    a choice by its name, text as one plain line, so a chapter can't make anything else be
+    written (`src/bookFacts.ts`). A fact you write or change yourself is never overwritten
+    (`notes.book_index`, a new column, remembers what was written and a hash of the text it was
+    read from). A name with no note yet is kept as a link, and the page offers to make it.
+  - **For agents:** `book_chapters` and `set_chapter_facts`, so an agent that read a chapter
+    itself can record its facts, under the same rules.
+  - The pictures and the assistant's part are steps 3 to 5.
+  - `vaults.book` (new column) keeps the genre and the writing-session limit (£2 and two hours
+    unless changed; used from step 5). Help: *Writing a book*.
+- **2026-11-25** — **Help goes back to its first page, and two tests that failed now and then**
+  (backlog N15 and N14).
+  - **Fix:** on the Mac, Help → DO Notes Help chosen again while Help is open goes back to the
+    first page, even when that was the page asked for last time (`web/lib/help.ts`: each asking
+    is a new object, so asking twice for the same page still counts).
+  - **Fix:** a Siri or Shortcuts link to a note that doesn't exist (`/find?q=…`) could leave the
+    page on `/`, with no collection open, when the answer came back in the same moment the page
+    was going to its collection (`web/App.tsx`). This was the "Siri's links" test's failure.
+  - **Tests:** "own kinds of relationship (F31)" waits for the note's text before Add
+    relationship; a browser that has died is replaced at the next page, so one test fails for it
+    and not the rest of its group; the Mac Help menu's test asks for the first page twice; the
+    board test that drags a note from the file panel takes hold of its row once it has stopped
+    moving (the drop missed once in ten full runs; a likely cause, not a proven one).
+- **2026-11-25** — **Claude Fable 5.2 in the assistant setup** (pull request #48). The Add
+  assistant dialog suggests `claude-fable-5-2` in place of `claude-fable-5-1`, and `src/prices.ts`
+  lists it at $8 in / $40 out per million tokens. All the Anthropic list prices were checked
+  again on 2026-11-25 (the others hadn't changed); relaxAI and OpenAI are as checked 2026-10-11.
+  `claude-fable-5-1` keeps its price for assistants already set to it.
+  - **Fix:** cached reads are costed at what the model charges (`cacheReadRate`): a fortieth of
+    the input price on Fable 5.2 and 5.1, a twentieth on Opus 5.5 and Sonnet 5.5, a tenth
+    elsewhere. They were all counted at a tenth, so those assistants reached their daily limit
+    a little early. Earlier days' totals in `ai_usage` stay as recorded.
+- **2026-11-23** — **The graph view retires; related notes open as a board** (release v0.0.103).
+  David: "retire the graph view and replace it with a feature where you can add all related cards
+  to a board".
+  - **Related notes as a board** (a note's ⋯ menu, ⌘K): a board beside the note, named after it
+    with *(related)*, with the note in the middle, what it links to or names in a relationship on
+    its right, what links to it on its left, and an arrow for each, labelled with the kind
+    (`src/relatedBoard.ts`, `POST /api/vaults/:v/notes/:id/related-board`). Asked again, the same
+    board opens. Up to 60 notes.
+  - **Add related notes** on a board (toolbar, arrange menu, ⌘K, with one note's card selected):
+    every related note not yet on the board arrives in columns to its right, with the arrows
+    between them. Repeat on another card to step outwards. Up to 40 at a time.
+  - **Gone:** the Graph page with its scopes and filters, its timeline (F21), the side panel's
+    Graph tab, *Graph view* and *This note in the graph* in ⌘K, the Graph buttons in the file
+    panel, on saved searches, tags, folders and type pages, the standalone file's Graph, and the
+    help page. `/v/:id/graph` shows the collection. The standalone file has a **Board** button
+    where Graph was.
+  - **Kept:** `GET /api/vaults/:v/graph` and `src/graph.ts`, which the explorer, the side panel's
+    Part of, the collection check and the bench read (`web/lib/graphData.ts`).
+  - Also ticks the last boxes in `docs/design/F43.md` (boards on published sites).
+  - Not in the standalone file: Related notes as a board, and Add related notes (they ask the
+    server for a note's links). Not tried by hand.
+- **2026-11-23** — Progress lists: the last boxes in `docs/design/F43.md` (boards on published
+  sites) and `docs/design/F44.md` (the collection check) are ticked, and both say done. No code.
+- **2026-11-23** — **Boards on published sites** (F43 step 7, release v0.0.102). A board in a
+  published folder is drawn on its page as it's laid out (it used to come out as its JSON): cards,
+  groups, shapes, pictures, and arrows with their labels and heads.
+  - A note's card shows the note and links its title to the note's page when that note is
+    published; one kept off the site is a card saying so, without its name. Text cards are Markdown as on any
+    page. The pictures on cards are published with the site, and each note on a board lists the
+    board under *Linked from*.
+  - **No script, no inline styles** (the site's rules): one SVG, positions as attributes, words in
+    `foreignObject` (`src/publishBoard.ts`), styled from `web/styles/site.css`. So no pan or zoom:
+    the board scrolls in its frame.
+  - A board's page address drops `.canvas`; a note of the same name keeps the address.
+  - **Fix:** `scripts/restore.ts` restores a board from a backup as a board, not a file.
+  - Also ticks the merged box in `docs/design/F43.md` (the standalone file).
+  - Not looked at in a browser by hand; Share by link doesn't draw boards yet.
+- **2026-11-23** — **Boards in the standalone file** (F43 step 7, release v0.0.101). A `.canvas` in
+  an open folder is a note there now and opens as a board, drawn by the app's own board; ⌘K →
+  **New board** makes one. Cards, groups, arrows, shapes, the card library, Tidy up and Undo work,
+  and each change is written to the file as JSON Canvas (a change to the file from outside is
+  patched in by card). A board counts in the graph and in a note's backlinks.
+  - Not in the file: writing a note on its card, a PDF's words on its card, and the question of
+    how two notes relate when an arrow is drawn between them.
+  - `standalone/vault.ts` reads `.md` and `.canvas`; `BoardScreen` in `standalone/App.tsx`.
+  - Also ticks the merged box in `docs/design/F43.md` (shapes).
+  - Not tried by hand, in Safari or Firefox (files read into the tab), or in the Mac and iPhone
+    apps' folders.
+- **2026-11-23** — **Shapes on boards** (F43 step 7, release v0.0.100). **+** → **Shape** adds a
+  rounded box, an ellipse or a diamond with its words in the middle, for a flow chart or a sketch;
+  the arrange menu's **Shape** changes the selected text cards, and **Rectangle** makes a plain
+  card again. A shape is a text card with a `shape` key in the board's file, which other JSON
+  Canvas editors keep and show as an ordinary text card. Colours, arrows and folding work as on
+  any card.
+  - **For agents:** `add_cards` takes `"shape"` on a text card, and `read_board` says a card's shape.
+  - Also ticks the merged box in `docs/design/F43.md` (PDF and highlight cards).
+  - Not tried by hand.
+- **2026-11-23** — **PDF and highlight cards on boards** (F43 step 7, release v0.0.99).
+  - **A PDF's card** shows its words, page by page, to read on the board (**+** → **PDF…**, or
+    paste one). It is the text, not the pages as printed: the card's title opens the PDF.
+    `GET /api/vaults/:v/files?path=…&as=text` gives `{pages, cut}` (`pdfPages`, `src/fileText.ts`).
+  - **Highlight card:** select words on a PDF's card and they go onto a yellow text card to its
+    right, quoted, with the file's name and page and an arrow back to the PDF. One Undo takes the
+    card and its arrow away.
+  - Also ticks the merged box in `docs/design/F43.md` (the card library).
+  - Not tried by hand, or on a phone (selecting text there is the system's own long press).
+- **2026-11-23** — **The card library on boards** (F43 step 7, release v0.0.98). The book button in
+  a board's toolbar opens a panel down its right side with every note and board in the
+  collection, most recently edited first (`web/components/BoardLibrary.tsx`). Type to find by
+  name, folder or tag; drag one onto the board, or press **+**. One already on the board is ticked,
+  and choosing it moves the board to its card. **Not on this board** hides those. Open or closed
+  is remembered on the device. A card put there brings its arrows, as from the file panel.
+  - Also ticks the merged boxes in `docs/design/F43.md` (step 6).
+  - Dragging uses the browser's own drag and drop, which a finger doesn't do: on a phone, use **+**.
+- **2026-11-23** — **The map retires; boxes open as boards** (F43 step 6, release v0.0.97). Boards
+  are the one visual surface again.
+  - **Open as board** on any box (a note others are part of): in its ⋯ menu, ⌘K, and under *Part
+    of* in the side panel. The board is made beside the box the first time, from what the map
+    drew: notes as cards, a box inside it as a group, relationships between them as labelled arrows.
+  - **Settings → This collection → Turn boxes into boards…** (owners): a preview of each board,
+    then one for every box that hasn't one. **Take the new boards away** undoes it for 30 days
+    (the boards go to Trash). The notes don't change: they keep what they're part of.
+  - **Gone:** *The map*, *Open as map*, the map's own commands, the map button in the file panel,
+    and *Turn boards into boxes…*. **Put the boards back** stays while its 30 days last.
+    `/v/:id/map` shows the collection.
+  - **Imports** keep a `.canvas` as a board (they made it a box in a collection placed by
+    relationships). Exports still write each top-level box as a `.canvas`, unless it has a board
+    of that name.
+  - `src/boxBoards.ts`; routes `GET/POST /api/vaults/:v/boxes-to-boards` and
+    `POST /api/vaults/:v/notes/:id/board`. `map_layout` stays in the schema.
+  - Help: *Boards and the map* becomes *Boards*; the map's page is gone.
+  - **Fix, sending to GitHub automatically:** a scheduled send that finished after someone had
+    changed how changes are sent wrote its old schedule over the new one (a collection switched
+    to *Keep a branch in sync* could show a next run time). A run now leaves the schedule alone
+    if it changed while it ran (`src/gitAuto.ts`). Found as a test that failed only on slow runs.
+  - Also ticks the merged boxes in `docs/design/F43.md` (step 5).
+  - Not tried by hand.
+- **2026-11-23** — **Board tools for agents** (F43 step 5, release v0.0.96). An assistant in the app,
+  or an agent over MCP, can work on a board without writing JSON Canvas by hand
+  (`src/boardTools.ts`):
+  - `read_board`: the board in words. Each card with its id, kind, name, the group it sits in and
+    where it is; each arrow as a sentence (“Roof → comes before → Loft”).
+  - `add_cards`: notes or boards already in the collection, text cards, link cards and empty
+    groups. They go in a row under what's there, inside a group (laid out again to make room), or
+    beside a card; nothing else moves, and a note already on the board is left out.
+  - `connect_cards`: arrows by card name or id, with a label and one or two heads. A repeat is
+    refused. An arrow is a drawing; `add_relationship` records the relationship in the notes.
+  - `arrange_board`: the board's own Tidy up, Arrange the group and Mind map from here.
+  - Each write has a preview and merges with whoever is moving cards, since it's patched into the
+    live board by id. A board is found by its name alone (“House”) as well as its path.
+  - Not tried by hand, or with a real model.
+- **2026-11-23** — **Check a whole collection** (F44 step 4, release v0.0.95). **Check** in the file
+  panel (and **Check this collection** in ⌘K) lists the notes whose knowledge fields say something
+  needs looking at: past their `stale_after` date, changed since verified, verified somewhere else
+  (no hash to compare, as after an import), deprecated but still linked to by notes that aren't,
+  pairs where one says it contradicts the other (a property, or a kind on a link in the text), with
+  no description, and never verified. Daily notes are left out of the last two; boards, type notes
+  and the Relationships note aren't checked. An empty list isn't shown, and each line opens its note.
+  - **It asks no model** (`src/collectionCheck.ts`): it reads properties, `notes.verified_hash` and
+    the graph's relationships. `GET /api/vaults/:v/knowledge-check`, for anyone who can read the
+    collection.
+  - **Ask the assistant to work through these**, under each list (editors), puts a request in the
+    side panel's chat. The assistant gets the list with its new `check_collection` tool and uses
+    step 3's tools, five notes at a time, each change shown before it's applied.
+  - **For agents:** `check_collection` (read-only): every list with its count and first notes, or
+    one list with `only`.
+  - Also ticks the merged boxes in `docs/design/F44.md` (step 3).
+  - Not tried by hand, or with a real model.
+- **2026-11-23** — **The assistant fills in knowledge fields, suggests relationships and checks notes; Mark as verified** (F44 step 3, release v0.0.94).
+  A note's ⋯ menu has a **Knowledge** group (also in ⌘K).
+  - **Fill in knowledge fields…** One of the person's assistants suggests a description, a status,
+    which of the things the note cites are its sources, and a `stale_after` when the note says
+    when it expires, for the fields that are empty. A list to tick; saved only on **Fill in**, with Undo.
+  - **Suggest relationships…** It reads the note and its neighbours (linked to, linking here, and
+    found by search) and suggests relationships by the collection's kinds. Accepted ones go on the
+    link in the text where the note links there already, else into a property.
+  - **Mark as verified** writes OKF's `verified` event (`human:<name>`, or `<producer>/<version>`
+    for a model). **Check against sources…** has an assistant read the note and the sources that
+    can be read here (notes in the collection, pages saved as Weblinks) and list what they don't
+    bear out; only then is **Mark as checked by** offered.
+  - **Trust level** beside the note's type: *Reviewed*, *Checked by an assistant*, or *Changed
+    since verified*. The last comes from a hash of what the note said when it was marked
+    (`notes.verified_hash`, new column), not from save times, since marking is itself a save.
+    AI-XF export uses the same hash so a note marked and left alone isn't `generated` after it was
+    `verified`.
+  - **What the model says is data** (`src/knowledgeAssist.ts`): a source or a note is chosen by
+    its number in a list the server made, a kind by its name in the collection's list, and free
+    text is cleaned to one plain line.
+  - **For agents (MCP and the in-app chat):** `set_knowledge_fields`, `add_relationship` and
+    `mark_verified`, each with a preview. An agent marks as a model, never as the person.
+  - Routes: `POST /api/vaults/:v/notes/:id/knowledge/{fields,links,check}` (suggest only), and
+    `GET/POST/DELETE …/notes/:id/verified`.
+  - Not yet: a source on the web that isn't saved as a Weblink isn't fetched for the check, and a
+    note that arrives already `verified` in an imported bundle has no hash, so it is never shown
+    as changed.
+  - Also ticks the merged boxes in `docs/design/F44.md` (step 2), and moves a table row that had
+    strayed to the top of `docs/MCP.md` back into its table.
+- **2026-11-23** — **Kinds on links in the text** (F44 step 2, release v0.0.93). A relationship can be said
+  where the link is written, as well as in a property: `(supports:: [[Survey]])` in a sentence, or
+  `supports:: [[Survey]], [[Quote]]` on a line of its own. It is Dataview's inline form, which queries
+  already read; only a field whose whole value is links counts.
+  - **Read at each save** (`src/inlineKinds.ts`, shared with the browser) into a new column,
+    `notes.inline_rels`, beside `frontmatter`, which stays exactly the note's properties. Notes saved
+    before this are read once at boot (`indexInlineKinds`, marked by `inline_checked`).
+  - **Counted wherever a property is:** the side panel's Relationships (marked *in the text*), the
+    graph's labels and so the explorer, arrows on boards, and the standalone file's graph.
+  - **Shown on the link:** in Live Preview and Reading view the brackets and colons go and the kind
+    is a small label before the link.
+  - **Set without typing it:** with the cursor in a link, **Kind…** beside **Open ↗** asks for a kind
+    and writes it there; a link with a kind shows it (**supports ▾**) to change it or take it off.
+    The relationship builder has **On the link in the text**: the note's link to the other note
+    takes the kind, or a line is added at the end when there is none.
+  - **Changed from the side panel:** **Take the kind off** leaves the link; Swap, Reverse and
+    Change… work across the two forms. `PATCH /api/vaults/:v/notes/:id/link-kind` does the edit,
+    merged into live typing, with Undo.
+  - **AI-XF bundles** write them as typed links and leave the text as written; importing such a
+    bundle keeps the text and adds no property beside it.
+  - Not yet: published websites show the text as written, and a board arrow's label doesn't change
+    a kind in the text.
+  - Also ticks the merged boxes in `docs/design/F43.md` (step 4) and `docs/design/F44.md` (step 1).
+- **2026-11-22** — **The map and explorer follow-ups, and every open pull request in one** (release v0.0.92).
+  Built on 2026-11-15 as v0.0.84 (PR #25) and merged a week late, after boards came back (F43), so it is
+  fitted to that decision: boards keep their own pane and **New board** stays in ⌘K and the file panel for
+  every collection. The map still retires in F43 step 6; David asked for all the open work in one.
+  - **A note opens beside the map** (`web/components/MapBeside.tsx`, `web/lib/mapUrl.ts`;
+    `?open=<note>` in the map's address). **Open**, a double-click or Enter puts the note to
+    the right of the map, which stays in view with that note picked; the bar between them drags
+    (or takes the arrow keys). Close keeps the map, Open in full leaves it, and a link in the
+    note opens beside the map too. The side panel waits while a note is there. On a phone a note
+    still opens in the map's place.
+  - **Others' selections show on the map** (`src/map.ts`, `PUT /api/vaults/:v/map/selection`,
+    the `map.selected` event): what someone else has selected or is dragging is outlined in
+    their colour with their name, as boards showed. It's kept in memory only, said again every
+    half minute while it holds, and forgotten 75 seconds after a browser goes quiet.
+  - **The map can be arranged on the iPhone:** a swipe still moves the map and two fingers
+    zoom it; **press and hold** a note or a box to pick it up, then drag it into a box, out to
+    the tray, or to a new place. The map slides along when it's held near an edge, and the
+    label sits above the finger. **Arrange** is in the phone's controls. Linking by the ○,
+    ⇧-click and Tidy stay on a laptop.
+  - **The explorer is in the folders view** (`standalone/`): **Folders | Relationships** above
+    the file panel's tree shows notes under what they're part of, with the same lenses. Dragging
+    a note onto another, and **New note under**, write `part-of` to the file. The kinds are
+    the folder's own `Relationships.md`, if it has one, and the core ones.
+  - **The design's last check** is a test: the Testbed's 200-odd notes (`scripts/testbed.ts`)
+    are imported, converted to hubs and exported, and the export has the folders it started
+    with, each holding the notes it held. It passes. David's own Testbed collection on the Mac
+    kit wasn't converted.
+  - **Also:** a double-click on the map is counted by the map itself (the canvas holds the
+    pointer, so the browser's own double-click didn't name the note in Chrome), and the map's
+    controls follow the map's own width, not the window's.
+- **2026-11-22** — **Boards know how notes relate** (release v0.0.91). Asked for by David.
+  - **A note put on a board brings its arrows:** dragged from the file panel or added from the
+    list, it's joined to the notes already there by the relationships and links it has with
+    them, each way (`relate` in `web/components/Board.tsx`, `web/lib/boardRelations.ts`, from
+    the note's `/links`). A relationship's kind is the arrow's label ("Part of"); a plain link
+    or backlink has none; two notes that link to each other get one arrow with two heads.
+    Nothing is drawn where an arrow already is. One Undo takes them off.
+  - **An arrow drawn between two notes asks how they relate.** Choosing a kind writes it into
+    the note the arrow starts from, as the same property **Add relationship** writes
+    (`depends-on: "[[Extension]]"`), so it holds off the board and goes out as an AI-XF typed
+    link; the arrow takes the kind as its label. **Just an arrow**, or Escape, writes nothing.
+    The same question follows **Connect to…**.
+  - In a list to choose from, a long hint now gives way before the name does.
+- **2026-11-22** — **OKF and AI-XF fields on every type** (F44 step 1, release v0.0.90).
+  - **Every ready-made type, and a new blank one, carries the knowledge fields** under OKF's own
+    names: `description`, `status` (draft, stable, deprecated), `sources`, `stale_after` and
+    `provenance` (`withKnowledge` in `src/types.ts`). A type with a `status` of its own keeps it.
+  - **Settings → This collection → Knowledge fields** shows what each type already in the
+    collection would gain, adds them, and takes them back off for 30 days (`src/knowledge.ts`,
+    a `knowledge` restore point). Only the types change; notes aren't written to.
+  - **`provenance` is two menus** in the properties panel (confidence, kind of source) that
+    write the one small map.
+  - **A bundle writes them as OKF does** (`src/aixf.ts`): a bare `stale_after` date becomes an
+    instant; `sources` written as an address, a Markdown link or a `[[note]]` become
+    `{resource, title}` (a note without an address becomes a `derived-from` typed link); fields
+    left empty aren't written; and every note says who last saved it and when (`generated`).
+    The reference validator passes with no warnings.
+  - The plan and progress list for the rest (kinds on links in the text, the assistant, a
+    check of the whole collection) is `docs/design/F44.md`.
+- **2026-11-21** — **Groups, arrow styles, and tags and properties on cards** (F43 step 4, release v0.0.89).
+  - **Arrow style** (the toolbar with arrows selected, or ⌘K → **Arrow style…**): a solid,
+    dashed or dotted line; curved, straight or right-angled; one way, both ways or no
+    arrowheads. Kept in the board's file as `line` and `path` on the arrow (ours; other editors
+    keep them and draw a plain arrow) and JSON Canvas's own `fromEnd` and `toEnd`. Arrowheads
+    now take the arrow's colour; they were always grey.
+  - **Groups:** a group's label takes its colour and names it on a double-click (or **Name the
+    group…**; a selected group without a name shows where). **Tidy up** with a group selected
+    lays its cards out inside it, as **Arrange the group** does; **Fit the group to its cards**
+    resizes the frame without moving anything (`fitGroup` in `web/lib/boardLayout.ts`). All
+    three are in ⌘K.
+  - **A note card shows its note's type, tags and first four properties** in a line under the
+    text (`web/lib/boardDetails.ts`), and no longer draws the properties as a table in the
+    card's text. A toolbar button turns the line off and on, kept on the device.
+- **2026-11-21** — **Search no longer waits a minute on a slow embedding provider** (PR #26, no release of its own).
+  - **What happened:** on 2026-11-21 the embedding model behind the gateway took requests and
+    never answered. Every search with words in it waited the full 60 seconds for the meaning of
+    the query before falling back to keywords, which is longer than an MCP client waits, so
+    assistants saw "The operation timed out" on every search. Searches with only `tag:` or
+    `path:` filters were unaffected.
+  - **Now** (`src/embed.ts` `embedQuery`, `src/search.ts`): a search gives the provider four
+    seconds, then answers with keywords alone, and leaves the provider alone for a minute so
+    later searches don't each wait. Embedding of notes in the background keeps its 60 seconds.
+    The Voyage and Ollama calls had no time limit at all; they now have the same ones.
+
+- **2026-11-21** — **A note beside the board** (F43 step 3, release v0.0.88).
+  - **A card's title opens its note to the right of the board**, which stays in view
+    (`web/components/Beside.tsx`, `web/lib/besideUrl.ts`; `?open=<note>` in the board's address,
+    so Back and a shared link work). The bar between them drags, or takes the arrow keys; the
+    width is kept on the device. **Close** keeps the board, **Open in full** leaves it for the
+    note. A link in that note opens beside the board too; another board opens in its place. The
+    side panel waits while a note is there. On a phone a note still opens in the board's place.
+  - **What's typed there shows on the card**, which is outlined while its note is open. That
+    card isn't written on meanwhile (one live session per note); the board slides, at the same
+    zoom, if the pane would cover it.
+  - **Two notes on screen:** ⌘K, the / menu and the shortcuts act on the one last clicked or
+    typed in (`noteOwner` in `web/components/NoteView.tsx`).
+  - The pane is taken from the unmerged map branch (PR #25), where it opened a note beside the
+    map.
+- **2026-11-21** — **Arrow dots are easier to take hold of** (release v0.0.87). David couldn't draw an arrow down from one card to the one below. The dots (and the
+  resize corners) sat inside the card's frame, which cut them in half; they're now beside it,
+  whole, a little bigger, with a wider area that takes the pointer (`Shell` in
+  `web/components/Board.tsx`, `web/styles/board.css`). A browser test draws an arrow from the
+  bottom of one card to the top of the one below. Not reproduced in Chrome before the change,
+  so whether this was the whole cause in the Mac and iPhone apps is for David to confirm.
+- **2026-11-21** — **Boards, the fluid feel** (F43 step 2, release v0.0.86): arranging and
+  writing on a board without leaving it.
+  - **Double-click the empty board** for a card there, ready to type on. Leaving a card you've
+    written on makes it tall enough for what you wrote (up to a limit; drag a corner for more).
+  - **Write a note on its card.** Double-click a note card (or select it and press Enter, or the
+    pencil in the toolbar, which is the way by touch): the note's own editor opens on the card,
+    with links, live preview and other people's typing, through the same live session as the
+    note's page (`CardEditor` in `web/components/Board.tsx`; `sessionOf` in `NoteView.tsx`). It
+    works with the board zoomed out. Click the board, or another card, to finish. A card showing
+    one section of a note still opens the note.
+  - **Drag a note from the file panel** onto the board and it becomes a card where you let go
+    (`web/lib/useTreeDrag.tsx` tells the board; the note isn't moved).
+  - **Paste** with the board selected: a picture becomes a picture card, a web address a link
+    card, anything else a text card, where the pointer is.
+  - **Fold a card to its title** with the arrow on its title bar or ⌘K → *Fold or unfold the
+    cards*; kept in the `.canvas` as `folded`, which other editors ignore. **Fit to its text**
+    sizes a card to what's in it. **Make it a note…** turns a text card into a note on the same
+    card.
+  - **Smart guides:** a card being dragged lines up with the edges and middles of the others,
+    with a dashed line showing what it lined up with (`alignTo` in `web/lib/boardLayout.ts`).
+    **Snap to the grid** (the toolbar's grid button, remembered on the device) is the other way.
+  - In the file panel, **New board** has its own icon and **Graph** is an icon, so the row fits.
+  - Delete and Backspace while typing on a card no longer count as "remove the card".
+- **2026-11-21** — **Boards are back** (F43 step 1, release v0.0.85; 0.0.84 is PR #25's). David
+  chose freeform boards over the map as the place to arrange and think, with Heptabase as the
+  guide ([design/F43.md](design/F43.md) is the plan and the progress list).
+  - **New board** is in ⌘K again, and beside **New** in the file panel (`web/App.tsx`,
+    `web/lib/commands.ts`, `web/components/Sidebar.tsx`).
+  - **A Boards lens** in the explorer lists every board; boards no longer sit among Loose notes
+    (`src/explorer.ts`).
+  - The map still works; it goes in F43 step 6, once boxes can be turned back into boards.
+  - One board test waits for the arrows before reading them (it failed now and then).
 - **2026-11-15** — **Dialogs keep the cursor, and steadier tests** (release v0.0.83).
   - **A dialog that asks for words always has the cursor in its box** (`web/ui/overlays.tsx`,
     `web/ui/Modal.tsx`). It selected the text without focusing it, which Safari (so the Mac and

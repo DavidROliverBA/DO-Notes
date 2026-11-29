@@ -7,6 +7,7 @@
 
 import { sql } from "./db";
 import { DAILY, NOT_RELATIONS, NOT_WHEN, noteWhen, targetsIn } from "./graphParts";
+import { withInline } from "./inlineKinds";
 import { linkKeys } from "./notes";
 import { settings } from "./settings";
 import { listTypes } from "./typeIndex";
@@ -14,14 +15,15 @@ import { listTypes } from "./typeIndex";
 export { noteWhen };
 
 export async function graph(vaultId: number) {
-  const rows = await sql<{ id: number; title: string; path: string; type: string | null; tags: string[]; frontmatter: Record<string, unknown>; made: string }[]>`
-    select id, title, path, type_name as type, tags, frontmatter,
+  const rows = await sql<{ id: number; title: string; path: string; type: string | null; tags: string[]; frontmatter: Record<string, unknown>; inline_rels: Record<string, string[]>; made: string }[]>`
+    select id, title, path, type_name as type, tags, frontmatter, inline_rels,
            to_char(created_at at time zone ${settings.timeZone}, 'YYYY-MM-DD') as made
     from notes where vault_id = ${vaultId}`;
   // Which property each source note links a target through: "source key" → property names.
   const via = new Map<string, string[]>();
   for (const r of rows) {
-    for (const [prop, value] of Object.entries(r.frontmatter ?? {})) {
+    // Properties, and kinds said on links in the text (F44).
+    for (const [prop, value] of withInline(r.frontmatter, r.inline_rels)) {
       if (NOT_RELATIONS.has(prop.toLowerCase())) continue;
       for (const t of targetsIn(value)) {
         const k = `${r.id} ${t}`;

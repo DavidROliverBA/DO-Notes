@@ -1,7 +1,9 @@
 // Settings → This collection → Folders and relationships (F42 step 2, src/hubs.ts): turn folders
 // into hub notes, after a preview that lists every hub, move and rename; then, for 30 days, put
-// the folders back. And (step 7, src/boardBoxes.ts) turn boards into boxes on the map, with the
-// same kind of preview and Undo. Owners only, since it changes every note's place.
+// the folders back. And (F43 step 6, src/boxBoards.ts) turn boxes into boards, now that boards
+// are the visual surface again: a preview, then a board for each box, and Undo for 30 days.
+// A collection whose boards were turned into boxes while the map was here can still put them
+// back until that Undo runs out. Owners only.
 
 import { useEffect, useState } from "react";
 import { api, type Vault } from "../lib/api";
@@ -16,8 +18,8 @@ interface Plan {
   flatten: boolean;
 }
 interface BoardsPreview {
-  boards: { board: string; box: string; notes: number; made: number; groups: number; relations: number }[];
-  newKinds: string[];
+  boards: { box: string; path: string; notes: number; groups: number; arrows: number }[];
+  have: number;
 }
 interface Point {
   id: number;
@@ -34,14 +36,15 @@ export function FolderHubs({ vault, onChanged }: { vault: Vault; onChanged: () =
   const [busy, setBusy] = useState(false);
   const [point, setPoint] = useState<Point | null>(null);
   const [boardsPoint, setBoardsPoint] = useState<Point | null>(null);
+  const [madePoint, setMadePoint] = useState<Point | null>(null);
   const [boards, setBoards] = useState<BoardsPreview | null>(null);
   const [showBoards, setShowBoards] = useState(false);
   const loadPoint = () =>
     api<Point[]>(`/vaults/${vault.id}/restore-points`)
-      .then((ps) => (setPoint(ps.find((p) => p.kind === "hubs") ?? null), setBoardsPoint(ps.find((p) => p.kind === "boards") ?? null)))
+      .then((ps) => (setPoint(ps.find((p) => p.kind === "hubs") ?? null), setBoardsPoint(ps.find((p) => p.kind === "boards") ?? null), setMadePoint(ps.find((p) => p.kind === "boxboards") ?? null)))
       .catch(() => setPoint(null));
   const loadBoards = () =>
-    api<BoardsPreview>(`/vaults/${vault.id}/boards-to-boxes`)
+    api<BoardsPreview>(`/vaults/${vault.id}/boxes-to-boards`)
       .then(setBoards)
       .catch(() => setBoards(null));
   useEffect(() => void (loadPoint(), loadBoards()), [vault.id, vault.relationships]);
@@ -49,12 +52,12 @@ export function FolderHubs({ vault, onChanged }: { vault: Vault; onChanged: () =
   async function convertBoards() {
     setBusy(true);
     try {
-      const r = await api<{ restorePoint: number; boxes: number; made: number }>(`/vaults/${vault.id}/boards-to-boxes`, { method: "POST", body: {} });
+      const r = await api<{ restorePoint: number; boards: number }>(`/vaults/${vault.id}/boxes-to-boards`, { method: "POST", body: {} });
       setShowBoards(false);
       onChanged();
       void loadBoards();
       void loadPoint();
-      toast(`${r.boxes} board${r.boxes === 1 ? " is" : "s are"} now ${r.boxes === 1 ? "a box" : "boxes"} on the map`, { undo: () => undo(r.restorePoint, true) });
+      toast(`${r.boards} new board${r.boards === 1 ? "" : "s"}, under Boards in the file panel`, { undo: () => undo(r.restorePoint, "made") });
     } catch (e) {
       toastError(e);
     } finally {
@@ -70,14 +73,20 @@ export function FolderHubs({ vault, onChanged }: { vault: Vault; onChanged: () =
     }
   }
 
-  async function undo(id: number, isBoards = false) {
+  async function undo(id: number, isBoards: boolean | "made" = false) {
     try {
       const r = await api<{ restored?: number; keptEdits: string[]; notMoved?: string[]; boards?: number }>(`/vaults/${vault.id}/restore-points/${id}/undo`, { method: "POST", body: {} });
+      if (isBoards === "made") {
+        onChanged();
+        void loadBoards();
+        void loadPoint();
+        return toast(`${r.boards} board${r.boards === 1 ? " has" : "s have"} gone to Trash. The notes are as they were.`);
+      }
       if (isBoards) {
         onChanged();
         void loadBoards();
         void loadPoint();
-        return toast(`The boards are back.${r.keptEdits.length ? ` ${r.keptEdits.length} edited note${r.keptEdits.length === 1 ? " keeps its" : "s keep their"} edits.` : ""}`);
+        return toast(`The boards are back.${r.keptEdits?.length ? ` ${r.keptEdits.length} edited note${r.keptEdits.length === 1 ? " keeps its" : "s keep their"} edits.` : ""}`);
       }
       localStorage.setItem(`cp:tree:${vault.id}`, "folders");
       onChanged();
@@ -126,37 +135,51 @@ export function FolderHubs({ vault, onChanged }: { vault: Vault; onChanged: () =
         </>
       )}
       {(boards?.boards.length ?? 0) > 0 && (
-        <>
-          <p className="muted">The map does what boards did. Turn each board into a box on the map: its notes become part of the box, its cards become notes, and its arrows become relationships.</p>
-          <button onClick={() => setShowBoards(true)}>Turn boards into boxes…</button>
-        </>
+        <div className="boxes-to-boards">
+          <p className="muted">
+            Boards have taken the map's place. Make a board for each box (a note that others are part of): what's in it becomes cards, a box inside it a group, and the relationships between them arrows. The notes themselves don't change.
+          </p>
+          <button onClick={() => setShowBoards(true)}>Turn boxes into boards…</button>
+        </div>
+      )}
+      {madePoint && (
+        <div className="row wrap">
+          <button onClick={() => void undo(madePoint.id, "made")}>Take the new boards away</button>
+          <span className="muted small">Until {day(madePoint.until)}. They go to Trash.</span>
+        </div>
       )}
       {boardsPoint && (
         <div className="row wrap">
           <button onClick={() => void undo(boardsPoint.id, true)}>Put the boards back</button>
-          <span className="muted small">Until {day(boardsPoint.until)}.</span>
+          <span className="muted small">Until {day(boardsPoint.until)}. From when boards were turned into boxes on the map.</span>
         </div>
       )}
       {showBoards && boards && (
-        <Modal title="Turn boards into boxes" onClose={() => setShowBoards(false)} size="wide">
+        <Modal title="Turn boxes into boards" onClose={() => setShowBoards(false)} size="wide">
           <div className="hubs-preview">
             <ul>
               {boards.boards.map((b) => (
-                <li key={b.board}>
-                  <b>{b.board}</b> becomes the box <b>{b.box}</b>:{" "}
+                <li key={b.path}>
+                  <b>{b.box}</b> gets the board <b>{b.path.replace(/\.canvas$/i, "")}</b>:{" "}
                   <span className="muted">
-                    {[b.notes && `${b.notes} note${b.notes === 1 ? "" : "s"} go in it`, b.made && `${b.made} card${b.made === 1 ? "" : "s"} become notes`, b.groups && `${b.groups} group${b.groups === 1 ? "" : "s"} become boxes inside it`, b.relations && `${b.relations} arrow${b.relations === 1 ? "" : "s"} become relationships`].filter(Boolean).join(", ") || "it's empty"}
+                    {[`${b.notes} note${b.notes === 1 ? "" : "s"} as cards`, b.groups && `${b.groups} box${b.groups === 1 ? "" : "es"} inside it as group${b.groups === 1 ? "" : "s"}`, b.arrows && `${b.arrows} relationship${b.arrows === 1 ? "" : "s"} as arrow${b.arrows === 1 ? "" : "s"}`]
+                      .filter(Boolean)
+                      .join(", ")}
                   </span>
                 </li>
               ))}
             </ul>
-            {boards.newKinds.length > 0 && <p className="muted small">New kinds of relationship, from arrows' labels: {boards.newKinds.join(", ")}.</p>}
-            <p className="muted small">Colours are dropped: types give the colour. The boards go to Trash, and Put the boards back undoes it all for 30 days.</p>
+            {boards.have > 0 && (
+              <p className="muted small">
+                {boards.have} box{boards.have === 1 ? " has" : "es have"} a board of that name already, and {boards.have === 1 ? "is" : "are"} left alone.
+              </p>
+            )}
+            <p className="muted small">Nothing is taken away: every note keeps what it's part of. Take the new boards away undoes it for 30 days.</p>
           </div>
           <div className="dialog-actions">
             <button onClick={() => setShowBoards(false)}>Cancel</button>
             <button className="primary" disabled={busy} onClick={() => void convertBoards()}>
-              {busy ? "Converting…" : `Convert ${boards.boards.length} board${boards.boards.length === 1 ? "" : "s"}`}
+              {busy ? "Making…" : `Make ${boards.boards.length} board${boards.boards.length === 1 ? "" : "s"}`}
             </button>
           </div>
         </Modal>

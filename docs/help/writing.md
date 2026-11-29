@@ -131,13 +131,31 @@ To give every note the whole window, click the **↔** button beside the view sw
 
 ![Focus mode: just the text](images/focus-mode.webp)
 
+## Listen: a note read aloud
+
+Click the **speaker** button at the top of a note (or press `⌥L`, or `⌘K` → **Listen: read aloud**) to have it read to you. On the iPhone, it's first in the **⋯** menu. It starts from the cursor, or from the top if the cursor is in the first line, and the sentence being read is marked as it goes, in the editor and in the reading view.
+
+A bar along the bottom of the note has back a sentence, play and pause, on a sentence, the voice, the speed (0.75× to 2×) and how far it has got. **✕** stops; the cursor is left where it stopped, so the next Listen carries on from there. The voice and speed are kept on this device.
+
+What's read is the note's words: headings, paragraphs, lists, quotes and a callout's title. Properties, link addresses, comments, pictures (but for their description) and footnotes aren't. A code block is read as "A code block", and a table a row at a time ("Units: £4,200").
+
+The voices are your device's. The better ones (**Enhanced** and **Premium**, listed first) are downloaded in Settings → Accessibility → **Spoken Content** → **Voices**, on the iPhone or the Mac.
+
+## Record with Kokoro
+
+To keep a note as audio, to listen to anywhere (your iPhone, offline), use **⋯** → **Share & export** → **Record with Kokoro…**. Kokoro is an open voice model that runs on your Mac, through the [agent helper](ai.md); it isn't sent anywhere. It's a choice when you install the helper, because it's large (about 750 MB with its voice model, which comes with the first recording); without it, the dialog shows the line that adds it.
+
+The dialog has the **voice** (British and American, best first, with its makers' grade; **▶ Sample** reads the note's first sentence in it), the **speed**, what to **read** (the whole note, from the cursor, or the selection; tables and a saved article's summary can be left out) and the **file** size. It says how long the recording will be, how big, and how long it takes to make. A file can be up to 25 MB, about 50 minutes at the standard size.
+
+The recording is saved in the **Listen** folder and plays from the top of the note. Recording again replaces it. Without the helper on a Mac, the dialog says what's needed.
+
 ## The note's ⋯ menu
 
 The **⋯** menu at the top of a note has what you can do with it. At the top are the things you do most: **Bookmark**, **Comment…**, **Follow this note** and **Version history**. The rest are grouped, and a row with **›** opens its group beside it (rest the pointer on it, click it, or press → ; ← or Escape goes back). On the iPhone the group's items replace the list, with **‹ Back** at the top.
 
 - **Add**: a property, a relationship, a picture, a template, an icon or a cover picture, or a new journal entry.
-- **Share & export**: share it by link, publish it to Medium, send it to Longview, download it as `.md`, copy a wikilink to it or its id.
-- **Organise**: rename it, place it under another note, move it to a folder or another collection, or open it as a map.
+- **Share & export**: share it by link, publish it to Medium, send it to Longview, download it as `.md`, record it with Kokoro, copy a wikilink to it or its id.
+- **Organise**: rename it, place it under another note, move it to a folder or another collection, or open what's part of it as a board.
 - **Floe**: update it or its diagrams from Floe, or open it there (only for notes from Floe).
 
 **Move to Trash** is always last. A group shows only what you can do with this note, and a group with only one thing in it shows that thing on its own. On the iPhone, **Source mode**, **Live preview** and **Focus mode** are at the top too.

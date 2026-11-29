@@ -162,8 +162,20 @@ cmd_remove() {
   echo "Removed. Backups in laptop/backups (and .env, with SECRETS_KEY) were kept."
 }
 
+# The agent helper on this Mac (F46, F47): the same installer Settings → Agents gives, fetched from
+# this kit's own DO Notes, so it matches it. --kokoro adds Record with Kokoro (about 750 MB).
+cmd_helper() {
+  [ "$(uname -s)" = "Darwin" ] || { echo "The agent helper runs on a Mac only, for now." >&2; exit 1; }
+  curl -fsS "$URL/health" >/dev/null 2>&1 || { echo "DO Notes isn't running here: ./commonplace.sh start first." >&2; exit 1; }
+  script="$(mktemp "${TMPDIR:-/tmp}/do-notes-install.XXXXXX")"
+  trap 'rm -f "$script"' EXIT
+  curl -fsSL "$URL/agent-helper/install.sh" -o "$script"
+  sh "$script" "$@"
+}
+
 case "${1:-help}" in
   start) shift; cmd_start "$@" ;;
+  helper) shift; cmd_helper "$@" ;;
   stop) cmd_stop ;;
   status) cmd_status ;;
   logs) compose logs -f --tail=100 app ;;
@@ -195,6 +207,8 @@ DO Notes on this laptop ($ENGINE, $URL)
                               packaging on Apple Silicon
   ./commonplace.sh load       Load images from laptop/images/commonplace-images.tar
   ./commonplace.sh reset-password E  Give the account with email E a new password
+  ./commonplace.sh helper [--kokoro]  On a Mac: install the agent helper (agents, and with
+                              --kokoro, Record with Kokoro, about 750 MB); again to update it
   ./commonplace.sh remove     Delete DO Notes and its notes (backups are kept)
 HELP
   ;;

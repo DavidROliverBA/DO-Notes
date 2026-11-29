@@ -52,7 +52,7 @@ for (const side of sidecars.sort((a, b) => parseInt(a) - parseInt(b))) {
     if (path.endsWith("/")) {
       await sql`insert into folders (vault_id, path) values (${vault.id}, ${path.slice(0, -1)}) on conflict do nothing`;
       folders++;
-    } else if (/\.md$/i.test(path)) {
+    } else if (/\.(md|canvas)$/i.test(path)) {
       await createNote(vault.id, me.id, path, strFromU8(data), false);
       notes++;
     } else {

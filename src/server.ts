@@ -15,7 +15,7 @@ import { readOldPdfs } from "./fileText";
 import { startScheduler } from "./gitAuto";
 import { startFolderSync } from "./folderSync";
 import { dbVersions, migrate } from "./migrate";
-import { adoptCanvasFiles, pruneRevisions, purgeTrash } from "./notes";
+import { adoptCanvasFiles, indexInlineKinds, pruneRevisions, purgeTrash } from "./notes";
 import { pruneRestorePoints } from "./hubs";
 import { oauthRoutes } from "./oauth";
 import { serveSite } from "./publish";
@@ -32,6 +32,8 @@ import { generatedSetupToken, settings } from "./settings";
 await migrate();
 const boards = await adoptCanvasFiles();
 if (boards) console.log(`kept ${boards} .canvas file${boards === 1 ? "" : "s"} as boards`);
+// Kinds on links in the text (F44): older notes are read once, without holding up the start.
+void indexInlineKinds().then((n) => n && console.log(`found kinds on links in the text of ${n} note${n === 1 ? "" : "s"}`), (e) => console.error("reading kinds on links failed", e));
 
 // Trash keeps notes for TRASH_DAYS, each note its newest versions, and restore points (F42) 30
 // days; tidy at boot and every six hours.
@@ -76,7 +78,8 @@ const isHttps = (req: Request) =>
 /** The app page's policy. Scripts are the bundle's own files only (Bun's dev server adds one inline
  *  script, so development allows inline script). Styles allow inline: React and CodeMirror set
  *  them. Notes may show remote https images (Referrer-Policy keeps the note's address from them).
- *  The live socket is same-origin ws/wss. Nothing may frame the app. */
+ *  The live socket is same-origin ws/wss; the only other address the page may reach is the
+ *  agent helper on the same Mac. Nothing may frame the app. */
 function appCsp(req: Request): string {
   const host = req.headers.get("host");
   const ws = host ? ` ${isHttps(req) ? "wss" : "ws"}://${host}` : "";
@@ -87,7 +90,8 @@ function appCsp(req: Request): string {
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob:",
     "font-src 'self' data:",
-    `connect-src 'self'${ws}`,
+    // The agent helper on the person's own Mac (F46, agent-helper/): one port, on loopback only.
+    `connect-src 'self'${ws} ws://127.0.0.1:${settings.agentHelperPort}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "frame-src 'self'",

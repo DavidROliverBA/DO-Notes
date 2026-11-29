@@ -1,7 +1,7 @@
 // CodeMirror 6 bound to a shared Y.Text: every keystroke is a CRDT update, other people's
 // cursors and selections are drawn from awareness, and undo only undoes your own changes.
 // On top: Live Preview (web/lib/livePreview.ts) or plain source, autocompletion for [[links]],
-// #tags, the `/` menu and `@name` assistants, files pasted or dropped in (photos shrunk, uploaded,
+// #tags, the `/` menu and `@name` mentions, files pasted or dropped in (photos shrunk, uploaded,
 // then embedded), the block handle, and typewriter scrolling for focus mode. NoteView drives it
 // through EditorHandle.
 
@@ -37,8 +37,8 @@ import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { codeLanguage } from "../../src/codeHighlight";
 import { isTypePath } from "../../src/types";
+import { kindsInLine, setLinkKind } from "../../src/inlineKinds";
 import { countWords, findWikiLinks, headings } from "../../src/markdown";
-import { cachedAssistants, loadAssistants } from "../lib/ai";
 import { type ColourName, stripColour, wrapColour } from "../lib/colours";
 import { api, type NoteSummary } from "../lib/api";
 import { blockHandle } from "../lib/blockHandle";
@@ -48,7 +48,7 @@ import { fuzzyScore, linkTextFor, resolveLocal } from "../lib/links";
 import { livePreview, refreshLivePreview } from "../lib/livePreview";
 import { deleteProp, minimalChange, type PropValue, readProps, setProp } from "../lib/frontmatter";
 import { frontmatterYaml, setRelationCandidates, setRelationshipOpener } from "../lib/propertiesWidget";
-import { openRelationshipBuilder } from "./RelationshipBuilder";
+import { openRelationshipBuilder, propKey } from "./RelationshipBuilder";
 import { linkTargets } from "../../src/types";
 import { createTypedNote, subscribeTypes, typesState } from "../lib/types";
 import { useWritingAids } from "../lib/writingAids";
@@ -114,6 +114,13 @@ export interface EditorHandle {
   redo(): void;
   /** Where the cursor is. */
   cursor(): number;
+  /** Listen (F47): mark the sentence being read and keep it in view, or clear the mark (null).
+   *  The cursor isn't moved and the editor isn't focused (no keyboard on a phone). */
+  markSpoken(range: { from: number; to: number } | null): void;
+  /** Put the cursor here without focusing, so the note's place (and the next Listen) starts here. */
+  placeCursor(pos: number): void;
+  /** The selection, empty (from = to) when there is none. */
+  selection(): { from: number; to: number };
   /** Colour the selection (or the word at the cursor): text or highlight, or null to remove (F10). */
   colour(kind: "text" | "highlight", name: ColourName | null): void;
   /** Show `el` (the `@name` chat box) as a block under the line at `pos`, or hide it (null). It
@@ -418,6 +425,22 @@ const commentMarks = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+/** Listen (F47): the sentence being read aloud. */
+const setSpokenMark = StateEffect.define<{ from: number; to: number } | null>();
+const spokenMark = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(mark, tr) {
+    mark = mark.map(tr.changes);
+    for (const e of tr.effects)
+      if (e.is(setSpokenMark)) {
+        const r = e.value;
+        mark = r && r.from < r.to && r.to <= tr.state.doc.length ? Decoration.set([Decoration.mark({ class: "cm-spoken" }).range(r.from, r.to)]) : Decoration.none;
+      }
+    return mark;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
 /** A collection's people, for the @ list (F39): kept for half a minute, so each letter typed
  *  after the @ doesn't ask the server again. A failed ask isn't kept. */
 const peopleOf = new Map<number, { at: number; list: Promise<{ id: number; name: string }[]> }>();
@@ -683,6 +706,20 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
     undo: () => undoRef.current?.undo(),
     redo: () => undoRef.current?.redo(),
     cursor: () => viewRef.current?.state.selection.main.head ?? 0,
+    markSpoken(range) {
+      const v = viewRef.current;
+      if (!v) return;
+      const ok = range && range.from < range.to && range.to <= v.state.doc.length;
+      v.dispatch({ effects: [setSpokenMark.of(ok ? range : null), ...(ok ? [EditorView.scrollIntoView(range.from, { y: "center" })] : [])] });
+    },
+    selection() {
+      const sel = viewRef.current?.state.selection.main;
+      return { from: sel?.from ?? 0, to: sel?.to ?? 0 };
+    },
+    placeCursor(pos) {
+      const v = viewRef.current;
+      if (v) v.dispatch({ selection: { anchor: Math.min(pos, v.state.doc.length) } });
+    },
     colour(kind, name) {
       const v = viewRef.current;
       if (!v || v.state.readOnly) return;
@@ -933,50 +970,21 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
       };
     };
 
-    // `@name` opens a chat with one of your AI assistants at that line (F13), or mentions one of the
-    // collection's people (F39), who's told under the bell. Only after a space
-    // or at the start of a line, so an email address (a@b.com) never does.
+    // `@name` mentions one of the collection's people (F39), who's told under the bell. Only
+    // after a space or at the start of a line, so an email address (a@b.com) never does.
     const mentionCompletions = async (ctx: CompletionContext) => {
       const m = ctx.matchBefore(/(?:^|[\s(])@[\p{L}\p{N}]*/u);
-      // Without assistants to offer (the standalone file has no server), `@` is just a letter.
-      if (!m || propsRef.current.readOnly || !available().some((c) => c.id === "ai.add")) return null;
+      // Without a server (the standalone file), there's nobody to mention: `@` is just a letter.
+      if (!m || propsRef.current.readOnly || !available().some((c) => c.id === "view.ai")) return null;
       const at = m.from + m.text.indexOf("@");
       if (!inProse(ctx, at)) return null;
-      const list = await loadAssistants().catch(() => cachedAssistants());
-      // F39: the collection's other members too; choosing one writes @Name, which tells them.
       const me = propsRef.current.userId;
       const people = (await membersOf(propsRef.current.vaultId)).filter((p) => p.id !== me);
-      const remove = (view: EditorView, from: number, to: number) => view.dispatch({ changes: { from, to, insert: "" } });
+      if (!people.length) return null;
       return {
         from: at,
         filter: true,
-        options: [
-          ...people.map((p) => ({
-            label: `@${p.name}`,
-            detail: "tell them",
-            type: "user",
-            boost: 1,
-            apply: `@${p.name} `,
-          })),
-          ...list.map((a) => ({
-            label: `@${a.name}`,
-            detail: a.model,
-            type: "sparkle",
-            apply: (view: EditorView, _c: unknown, from: number, to: number) => {
-              remove(view, from, to);
-              currentCtx().note?.askHere(a);
-            },
-          })),
-          {
-            label: list.length ? "@ Add an AI assistant…" : "@ Bring your own AI…",
-            type: "plus",
-            boost: -99,
-            apply: (view: EditorView, _c: unknown, from: number, to: number) => {
-              remove(view, from, to);
-              currentCtx().app?.addAssistant();
-            },
-          },
-        ],
+        options: people.map((p) => ({ label: `@${p.name}`, detail: "tell them", type: "user", boost: 1, apply: `@${p.name} ` })),
       };
     };
 
@@ -1028,11 +1036,56 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
             btn.textContent = `Open ${l.target} ↗`;
             btn.onmousedown = (e) => e.preventDefault();
             btn.onclick = () => propsRef.current.onOpenLink(l.target, false);
+            // The kind said on the link (F44 step 2): shown, and set, changed or taken off from here.
+            const head = FM_BLOCK.exec(state.doc.sliceString(0, Math.min(state.doc.length, 200_000)));
+            // (Nothing to choose from where there are no kinds, as in the standalone file.)
+            if (!state.readOnly && !l.embed && typesState().kinds.length > 0 && !(head && line.from < head[0].length)) {
+              const has = kindsInLine(line.text).find((k) => l.from >= k.from && l.to <= k.to);
+              const kindBtn = dom.appendChild(document.createElement("button"));
+              kindBtn.className = "cm-open-link cm-link-kind";
+              kindBtn.textContent = has ? `${has.key} ▾` : "Kind…";
+              kindBtn.title = has ? "Change how this note relates to the link" : "Say how this note relates to the link";
+              kindBtn.setAttribute("aria-label", has ? `Kind: ${has.key}. Change it` : `Say how this note relates to ${l.target}`);
+              kindBtn.onmousedown = (e) => e.preventDefault();
+              kindBtn.onclick = () => void pickLinkKind(line.from, l, has?.key ?? null);
+            }
             return { dom };
           },
         },
       ];
     }
+
+    /** Ask for a kind and write it on the link at `l` (on the line starting at `lineFrom`), as
+     *  `(kind:: [[link]])`; or change the one it has, or take it off. */
+    const pickLinkKind = async (lineFrom: number, l: { target: string; from: number; to: number }, had: string | null) => {
+      const kinds = typesState().kinds;
+      const picked = await chooseDialog({
+        title: `How does this note relate to “${l.target}”?`,
+        message: "The kind is written on the link, in the text. The side panel, the graph and boards read it like a property.",
+        options: [...kinds.map((k) => ({ value: propKey(k), label: k.label, hint: k.hint, icon: "arrow-right" })), ...(had ? [{ value: "", label: "No kind", hint: "The link stays, as a plain link", icon: "x" }] : [])],
+        placeholder: "Part of, depends on, supports…",
+      });
+      const v = viewRef.current;
+      if (picked === null || !v || v.state.readOnly) return;
+      v.focus();
+      // The text may have changed while the list was open: only if the link is still there.
+      const line = v.state.doc.lineAt(Math.min(lineFrom, v.state.doc.length));
+      if (line.from !== lineFrom || !findWikiLinks(line.text).some((w) => w.from === l.from && w.target === l.target)) return;
+      // Only what changes is replaced, never the link itself, so the cursor stays in the link.
+      const at = (n: number) => line.from + n;
+      const k = kindsInLine(line.text).find((x) => l.from >= x.from && l.to <= x.to);
+      let changes: { from: number; to?: number; insert: string }[] | null = null;
+      if (!k && picked) changes = [{ from: at(l.from), insert: `(${picked}:: ` }, { from: at(l.to), insert: ")" }];
+      else if (k && picked && picked !== k.key) changes = [{ from: at(k.keyFrom), to: at(k.keyTo), insert: picked }];
+      else if (k && !picked && k.links.length === 1) changes = [{ from: at(k.from), to: at(l.from), insert: "" }, { from: at(l.to), to: at(k.to), insert: "" }];
+      else if (k && !picked) {
+        // Said with other links: they keep the kind and this one steps outside.
+        const next = setLinkKind(line.text, (t) => t === l.target, k.key, null);
+        const c = next === null ? null : minimalChange(line.text, next);
+        if (c) changes = [{ from: at(c.from), to: at(c.to), insert: c.insert }];
+      }
+      if (changes) v.dispatch({ changes, userEvent: "input.linkkind" });
+    };
 
     // Whether this editor is still the one on the page (false once its note is left).
     let open = true;
@@ -1111,6 +1164,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(props, ref
         extensions: [
           roCompartment.current.of([EditorState.readOnly.of(props.readOnly), EditorView.editable.of(!props.readOnly)]),
           commentMarks,
+          spokenMark,
           formatKeymap,
           keymap.of([...closeBracketsKeymap, ...yUndoManagerKeymap, ...completionKeymap, ...searchKeymap, ...defaultKeymap, indentWithTab]),
           drawSelection(),

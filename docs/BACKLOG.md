@@ -1,6 +1,6 @@
 # Backlog
 
-What to work on next in Commonplace. Each item says why it matters, what "done" looks like, and
+What to work on next in DO Notes (code name `commonplace`). Each item says why it matters, what "done" looks like, and
 where the evidence is (a file and line, a commit, or something observed). Decisions already made
 are recorded at the bottom, so they don't get re-argued.
 
@@ -28,73 +28,62 @@ design moves to [design/](design/) (F12, F14, F16, F17, F19, F21, F22, F23, F24,
 Things that could lose data, stop the service, or that are visibly wrong today. These come
 before features.
 
-Nothing open: N12, the last item, was finished on 2026-11-01 (see the CHANGELOG).
+- **N13 — Use what was built but never tried for real (S, David).** Each of these passed its
+  tests but hasn't been used on a real device or with a real model:
+  - a collection's own assistant setup (instructions, memory, skills, whole-folder reading;
+    v0.0.82) on a real book with a real model;
+  - folders on the device (v0.0.80): the Mac's folder picker and reopening after a restart, and
+    an iCloud Drive folder on the iPhone;
+  - the Mac's Help menu (v0.0.81);
+  - the phone review's layout with the keyboard up (v0.0.79);
+  - the Safari clipper on the iPhone, and bringing in cards from Recall (v0.0.75).
+
+  **Done when** each has been used once and what went wrong is fixed or listed here.
+- **N14 — Browser tests that fail now and then (S).** v0.0.83 fixed six, 2026-11-23 and 24 more,
+  and 2026-11-25 two with a known cause: "Siri's links (L8 step 5)" (the app could stay on `/`
+  after a find with no match) and "own kinds of relationship (F31)" (the test chose Add
+  relationship before the note's text had arrived, when it does nothing). Still without a cause,
+  each seen once on CI before 2026-11-15: "writing blocks (F28) > Live Preview…" and "small wins >
+  following a link to a missing note…"; the two-page board drag can miss its wait under heavy
+  load, and the drag of a note from the file panel onto a board missed once in ten local runs
+  (2026-11-25; steadied, cause not proven). Locally, headless Chrome died once in the middle of a boards test (2026-11-25); the tests
+  now start another, so only that test fails.
+  On 2026-11-27 two folder tests (F22) failed on GitHub, once each, and passed when run again:
+  a file written just before a sync wasn't seen as changed.
+  **Done when** main's CI passes ten runs in a row without a re-run.
 
 ---
 
 ## Next: in this order
 
-**Decided 2026-11-01, after N12 and the [gap analysis](GAP-ANALYSIS.md).** Everything before this
-is done (the earlier lists, F9 to F34, are in the CHANGELOG). The order follows what's felt every
-week in a personal and household library shared by a few people: **get it into hands**, then
-**be nudged**, then **capture from anywhere**, then **share and talk**, and only then the larger
-builds. Each step is kept to its first useful slice, and the ones marked *design first* get a
-`docs/design/<id>.md` and David's decisions before code.
+**Decided 2026-11-15.** The order of 2026-11-01 (get it into hands, be nudged, capture from
+anywhere, share and talk, trust, then place notes by relationships: F35 to F42, with the
+[gap analysis](GAP-ANALYSIS.md) behind it) is finished except TestFlight, and is in the
+CHANGELOG, as are the map and explorer's six follow-ups (built as v0.0.84, merged in v0.0.92). What's next:
 
-**Phase 1 — Reach: the apps in hands**
 1. **TestFlight (S, L8)** — the iPhone and Mac apps install from an invitation and update
    themselves, so the family can have them too. David creates the App Store Connect record with a
    name of its own, such as *DO Notes by David Oliver* (the home screen still says DO Notes;
-   "DoNotes" is taken, item 13), bundle id `com.davidroliver.commonplace`; then `ios/testflight.sh`.
-2. ~~**F35 Reminders for dated tasks**~~ — done 2026-11-01 (see `docs/design/F35.md`): the biggest everyday gap: a task with a
-   date tells you on the day, on the iPhone and the Mac. Builds the notification channel that F39
-   reuses.
-3. ~~**F36 Quick capture**~~ — done 2026-11-01: a home-screen and lock-screen widget on the iPhone, and on the Mac
-   a hotkey window from anywhere and a menu-bar item (L8 step 3), all saving to the Inbox like
-   sharing does.
-
-**Phase 2 — Capture from anywhere**
-4. ~~**F37 Web clipper**~~ — done 2026-11-01 (`clipper/`; Safari's needs the Xcode sign-in to build): a Safari extension (inside the Mac app) and a Chrome extension: save
-   the page, a selection or a picture, with its source, to the Inbox or a Weblink note.
-5. ~~**F33 step 2**~~ — any service with a token or none, done 2026-11-01; then the ~~**Floe preset**~~ (done) and
-   ~~**F33 step 4**~~, "From your connections" in the side panel (done 2026-11-01). Steps 3 (any OAuth service) and
-   5 (admin policy) wait for a service that needs them.
-6. ~~**Text inside photos and PDFs, and voice notes**~~ — done 2026-11-01: one extraction pipeline:
-   OCR and PDF text become searchable, and a recorded voice note is kept and transcribed.
-
-**Phase 3 — Share and talk**
-7. ~~**F38 Share one note by link**~~ — done 2026-11-01: a read-only, revocable link to one note (a snapshot, as
-   publishing is), without publishing a site.
-8. ~~**F39 Notifications and activity**~~ — done 2026-11-01 (`docs/design/F39.md`): an invitation, a mention, a
-   change to a note you follow; a "since you last looked" feed in a shared collection; `@people`.
-9. ~~**L3 Comments on notes**~~ — done 2026-11-01 (`docs/design/L3.md`): after F39, which tells people about them.
-
-**Phase 4 — Trust and the rest**
-10. ~~**F40 Two-step sign-in**~~ — done 2026-11-02: a code app (TOTP) with recovery codes after the
-    password, and an account that signs in with passkeys only.
-11. ~~**F30 step 4**~~ — Send to Longview, done 2026-11-02.
-12. ~~**Siri: Open a note and Ask DO Notes**~~ — done 2026-11-02 (both open the app: `/find` and `/ask`).
-13. ~~**Settle the name before version 1**~~ — decided 2026-11-02: **DO Notes** (David Oliver's
-    initials; "Skein" was hard to say), shown everywhere people look; a work edition would get
-    its own name. Code names stay `commonplace`, and the ball-of-thread icon stays. **Trademark
-    check, 2026-11-02** (a first look, not legal clearance): no live mark for DO NOTES, DONOTES or
-    DO NOTE in classes 9 or 42 in the US listings; the UK register (which includes EU-derived and
-    international marks) has only "Do you Note?" (UK00913228416, class 9, dead). Dead: IFTTT's DO
-    NOTE (US, classes 9 and 42, abandoned 2016). In use but not registered: **DoNotes: AI Note
-    Taking app** (Vybe Tech, App Store) and "DoNote" in Focus Studios' Echo AI. Fine for a free,
-    open-source project and TestFlight; a public App Store release would need another listing
-    name. Still to run: the UK register for `DONOTES` and `DONOTE`.
-
-**Phase 5 — Place notes by relationships**
-14. ~~**F42 Map and explorer**~~ — done 2026-11-02, all seven steps (`docs/design/F42.md`, CHANGELOG):
-    the explorer, folders to hub notes, the map, exports from part-of, the folder view retired,
-    the map taking over from boards, and boards turned into boxes. Follow-ups are under
-    **Ideas** (*The map and explorer, next*).
+   "DoNotes" is taken, see *The name* below), bundle id `com.davidroliver.commonplace`; then
+   `ios/testflight.sh`.
+2. **L9 Local and Library**, steps 1 and 2 first (a first run with no server, and nothing
+   leaving the device, shown and tested).
 
 **Waiting until there's a reason:** the rest of F20 (once real collections show what repeats);
-F18 steps 3–4 (themes and extras for published sites); imports from Notion, Apple Notes and
-Confluence; email in; drawing and handwriting; L4, L6 and L7 (more than one server); Android and
-Windows apps.
+F18 steps 3–4 (themes and extras for published sites); F33 steps 3 and 5 (any OAuth service,
+an admin policy); imports from Notion, Apple Notes and Confluence; email in; drawing and
+handwriting; L4, L6 and L7 (more than one server); Android and Windows apps.
+
+**The name (decided 2026-11-02): DO Notes** (David Oliver's initials; "Skein" was hard to say),
+shown everywhere people look; a work edition would get its own name. Code names stay
+`commonplace`, and the ball-of-thread icon stays. **Trademark check, 2026-11-02** (a first look,
+not legal clearance): no live mark for DO NOTES, DONOTES or DO NOTE in classes 9 or 42 in the US
+listings; the UK register (which includes EU-derived and international marks) has only "Do you
+Note?" (UK00913228416, class 9, dead). Dead: IFTTT's DO NOTE (US, classes 9 and 42, abandoned
+2016). In use but not registered: **DoNotes: AI Note Taking app** (Vybe Tech, App Store) and
+"DoNote" in Focus Studios' Echo AI. Fine for a free, open-source project and TestFlight; a
+public App Store release would need another listing name. Still to run: the UK register for
+`DONOTES` and `DONOTE`.
 
 ### F20 — Vault types and setup: who it's for, where it's kept, what's switched on
 
@@ -197,11 +186,11 @@ CHANGELOG):
 3. Themes and customisation (colours, fonts, logo, home page).
 4. Extras: search, graph, RSS, and a **custom domain as an option (decided 2026-10-12)**: you
    enter a domain such as `notes.example.com`, the builder shows the DNS record to add, the
-   domain is added to the Render service (by its API, or a step the admin does), and requests
+   domain is added to the hosting service (by its API, or a step the admin does), and requests
    for that host are served the site. Without one, the site lives at `/p/<site>/`.
 
-**Open question:** whether a custom domain can be added through Render's API with the
-service's key, or must stay a manual admin step (Render issues the certificate either way).
+**Open question:** whether a custom domain can be added through the host's API with the
+service's key, or must stay a manual admin step (the host issues the certificate either way).
 
 **Done when** each step works on the laptop and the iPhone in both themes, the published pages
 pass the accessibility checks in [PRINCIPLES.md](PRINCIPLES.md), and a test proves an excluded
@@ -303,40 +292,28 @@ boundary, not erase it.
 **Done when** the conclusion (adopt A, A then B, or shelve) is written here with the evidence
 from a spike: two local instances, one MCP server each, and one question answered across both.
 
-### L7 — Scaling and high availability: what Render offers, and Render vs Supabase
+### L7 — Scaling and high availability
 
-**Size** S to decide · **Evidence** render.com/pricing and Render's Postgres docs; supabase.com/pricing
-and its compute, disk and Multigres docs (all 2026-10-11)
+**Size** S to decide · **Evidence** the comparison of 2026-10-11 (Render and Supabase pricing
+and Postgres docs); the move to Railway on 2026-11-06
 
-**Where Commonplace is today:** web service Starter ($7), Postgres `0.1c-256mb` ($6) with 1 GB
-($0.30), Hobby workspace ($0): **about $13 a month**, with 3 days of point-in-time recovery and
-the daily GitHub backup (N3).
+**Where DO Notes is today:** one web service and one Postgres 18 with pgvector on Railway
+(since 2026-11-06; it measured faster than Render and costs about $5 a month against $13), with
+the daily GitHub backup (N3). `render.yaml` stays in the repo as one way to deploy your own.
 
-**The real limit is the app, not the database.** Commonplace runs as one server because live
+**The real limit is the app, not the database.** DO Notes runs as one server because live
 editing keeps open notes in memory (L4). High availability on the database alone doesn't make
-the app highly available; if the one web server is down, so is Commonplace. Do L4 first if
-uptime ever matters, and database HA alongside it.
+the app highly available; if the one web server is down, so is DO Notes. Do L4 first if uptime
+ever matters, and database HA alongside it.
 
-| | Render Postgres | Supabase |
-|---|---|---|
-| Entry price | $6/mo (0.1 CPU, 256 MB), Hobby workspace free | Pro $25/mo incl. $10 compute (Micro, 1 GB RAM) and 8 GB disk; Free tier pauses after a week idle |
-| Next sizes | 0.5c-1g $19 · 1c-2g $40 · 1c-4g $55 · 2c-8g $100 | Small $15 · Medium $60 · Large $110 (on top of the $25) |
-| Storage | $0.30/GB, grows in 5 GB steps or automatically, never shrinks | $0.125/GB after 8 GB, grows, never shrinks |
-| Point-in-time recovery | Included: 3 days (Hobby), 7 days (Pro workspace, $25/mo) | Add-on: $100/mo per 7 days; daily backups 7 days on Pro |
-| High availability | Yes, on any workspace: a standby in another zone, automatic failover after 30 s; needs ≥1 CPU; billed as a second copy | Not on Pro or Team; Multigres (3-node HA) is in alpha, not for production |
-| Read replicas | Up to 5; needs ≥10 GB and ≥0.5 CPU; billed as a copy | Yes, billed as extra compute |
-| Runs the Bun server? | Yes, same platform, private network | No; the web server stays on Render, the database goes over the internet |
-| Extras | — | Auth, storage, realtime, generated APIs (Commonplace already does all of these itself) |
+**Decided:** not Supabase (2026-10-11, see *Decided against*: DO Notes uses none of its bundle,
+and its three-node HA was in alpha), and Railway over Render (2026-11-06).
 
-**Decided (2026-10-11): stay on Render** (see Decided against): at ~$13 a month it's cheaper
-than Supabase on the database alone, includes 3-day point-in-time recovery, and offers HA that
-Supabase doesn't yet. Render with database HA would be ~$90 a month (1c-2g twice, with L4).
-Revisit if the data passes ~20 GB or Supabase's Multigres becomes generally available.
+**Still open:** a named trigger (users, data size, an outage) for a standby database, done
+together with L4, and what Railway offers for one, which hasn't been looked at. Until then,
+stay as is.
 
-**Still open:** a named trigger (users, data size, an outage) for moving the database to
-`1c-2g` with HA, done together with L4. Until then, stay as is.
-
-### L8 — Commonplace as an iPhone app and a desktop app
+### L8 — DO Notes as an iPhone app and a desktop app
 
 **Size** L · **Evidence** PRINCIPLES.md §10; the capture Shortcut (2026-10-11) is the first
 non-browser client; Safari can't receive shares (WebKit bug 194593)
@@ -347,7 +324,7 @@ Capacitor decided against, below) and **Tauri** for macOS and Windows.
 1. ~~**iOS app (M)**~~ — built 2026-10-31 (see the CHANGELOG and ARCHITECTURE §7.12): the web
    client in a `WKWebView`, the share extension (links, text, photos), the icon, deep links
    and universal links. On David's iPhone (paid team, 2026-11-01), `APPLE_APP_IDS` set on
-   Render, passkeys working in it. **Still to do:** TestFlight, and files other than photos in
+   the server, passkeys working in it. **Still to do:** TestFlight, and files other than photos in
    the share sheet.
 2. ~~**Offline in the app (S)**~~ — checked on David's iPhone 2026-11-01 (N12): open, edit
    and merge offline all work. **Was:** the server's domain is app-bound, so the service worker runs;
@@ -430,30 +407,40 @@ in to a library for shared collections; and help says which is which in one shor
 
 One line each. Promote to **Next** with a "done when".
 
-- **Boards, next (F11):** drag a note from the file panel onto a board; a board tool for agents
-  (add cards and arrows, not raw JSON); boards in the standalone file; boards on published sites.
-  Mostly overtaken by the map (F42), which replaces boards: check each against the map first.
-- **The map and explorer, next (F42; `docs/design/F42.md`):**
-  - **Open a note beside the map (M):** the design's click-to-open-beside, so the map stays in
-    view; today a note opens in place of the map.
-  - **Others' selections on the map (S):** live moves sync since step 6, but not what someone
-    else has picked up or selected, as boards showed.
-  - **Arrange the map on the iPhone (M):** it's pinch-and-pan, view only; press and hold to move
-    a note or a box, as the design says.
-  - **The explorer in the standalone file (M):** the same relationship tree and lenses, from
-    the same data (`src/explorer.ts` is already shared).
-  - **New board for collections not yet converted (S):** it went from ⌘K for every collection;
-    decide whether those still placed by folders keep it until they turn boards into boxes.
-  - **The design's last check (S):** convert the Testbed collection (vault 26) on the Mac kit
-    and export it; the export should give back the folders it started with.
-
+- **Listen (F47; `docs/design/F47.md` is the design and progress list):** agreed 2026-11-29; steps 1, 3 and 6 done.
+  Notes read aloud with Apple's voices (live, Listen on the toolbar) and Kokoro's Emma in the agent
+  helper (Record with Kokoro, in Share & export). Being built.
+- **The assistant by ACP and MCP only (F46; `docs/design/F46.md` is the design and progress
+  list):** decided 2026-11-27. DO Notes stops calling AI providers; an agent on the Mac is driven
+  over ACP from the side panel, and uses DO Notes over MCP. Apple Intelligence goes too. One
+  choice open (a helper, or the Mac app without its sandbox); nothing built.
+- **Writing books (F45; `docs/design/F45.md` is the plan and progress list):** a collection set
+  up as a fiction or non-fiction book; each chapter's facts as its properties; boards of the
+  characters and the plot's threads drawn from them; an assistant that starts from the whole
+  book and drafts, critiques and checks, with a limit for each writing session. Steps 1 to 5
+  are live (v0.0.107); step 6 (a real book) is under way.
+- **OKF and AI-XF in every note (F44; `docs/design/F44.md` is the plan and progress list):**
+  all four steps are built: the knowledge fields on every type, kinds on links in the text,
+  the assistant (fills in fields, suggests relationships, checks notes; Mark as verified), and
+  a check of the whole collection. Left over: fetching a web source that isn't saved as a
+  Weblink, and trying the assistant's part with a real model.
+- **Boards, next (F43; `docs/design/F43.md` is the plan and progress list):** freeform boards
+  return and the map retires (David, 2026-11-21, reversing F42's "the map replaces boards").
+  All seven steps are built: New board and the Boards lens, the fluid feel, a note beside the
+  board, groups and arrow styles, board tools for agents, the map retired (boxes open as
+  boards), and step 7 (a card library, PDF and highlight cards, shapes, boards in the standalone
+  file and on published sites). Then the graph view went too (v0.0.103): a note's related notes
+  open as a board. Not done: a PDF's pages as printed, boards in Share by link, related notes
+  and PDF text in the standalone file. The map's server side (`src/map.ts`, the
+  `map_layout` table, `src/boardBoxes.ts`) stays, for the layout a box's board starts from and
+  for Put the boards back.
 - **Apple Intelligence, next (after the first slice, 2026-11-05):** tools through Swift's `Tool`
   protocol (search as it goes, not only before); Private Cloud Compute (32k tokens, needs Apple's
   entitlement) for the full assistant; Siri answering with it without opening the app.
 - **Hover preview on the iPhone (S):** a long press or a Preview button in the link's Open ↗
   bubble (release 2 did laptops).
 - **Editor usability, later (each needs a design first):** image alignment and captions (no
-  standard Markdown); @people (`@` calls assistants today); a side-by-side diff in Version
+  standard Markdown); a side-by-side diff in Version
   history; upload progress for dropped files; inline comments are L3.
 - **Import from Confluence (M, after F28):** a space or a page and its children, through
   Confluence's REST API with an API token in a header; parent pages become `part-of`
@@ -469,12 +456,10 @@ One line each. Promote to **Next** with a "done when".
   settings, not in notes; see F10)
 - Import from Apple Notes or Notion
 - Per-vault theme or accent colour (F18's themes are tokens too; share them)
-- **Recall and Longview, joined through Commonplace (M, after F9; 2026-10-31):** (the
-  assistant reads both since 2026-11-01, F30) import new
-  Recall cards (Recall's MCP server, read-only) as notes in a Reading collection; link their
-  companies and models to Longview by AI-XF reference (`longview-ai/<id>`); send a chosen note's
-  URL to Longview's `save_url`. The overlap was measured 2026-10-31, and the shape is in
-  Longview's ideas inbox, I9. The Longview half is **F30**.
+- **Recall cards linked to Longview (S; 2026-10-31):** cards come in from Recall as notes
+  (v0.0.75) and the assistant reads both (F30); still to do, link a card's companies and models
+  to Longview by AI-XF reference (`longview-ai/<id>`). The shape is in Longview's ideas inbox, I9.
+
 From the brainstorm of 2026-10-11 (sizes rough; each must meet [PRINCIPLES.md](PRINCIPLES.md)):
 
 - **Media as objects (M, after F16, from Capacities):** pictures and PDFs get a page of their own,
@@ -482,14 +467,17 @@ From the brainstorm of 2026-10-11 (sizes rough; each must meet [PRINCIPLES.md](P
 - **Another name for the `type` key (S, from F16):** for an imported vault where `type:`
   already means something else; a vault option in Settings → This vault
 - **Presence (S):** who's in the vault and which note they're in, and "follow" someone's cursor
-- **Activity feed (M):** what changed in a shared vault since you last looked, per note and person
 - **Typography settings (S):** font and size choices, within the design language's scales, in
   Settings → Account
 - **Email in (M):** forward an email to a private address and it lands in the Inbox
+- **Drawing and handwriting (L):** a sketch or Apple Pencil writing kept in a note
 
 ---
 
 ## Decided against
+
+- **Staying on Render (2026-11-06):** the server and database moved to Railway, which measured
+  faster and costs less than half. Entries below that mention Render record what was true then.
 
 - **Rust only for the Mac and iPhone clients (L9, 2026-11-15):** the web client and Swift shells
   stay. A Rust client would mean rewriting the editor, which is the product, where Rust's UI

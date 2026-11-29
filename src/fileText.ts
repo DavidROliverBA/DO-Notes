@@ -21,6 +21,31 @@ export async function pdfText(bytes: Uint8Array): Promise<string> {
   }
 }
 
+/** A PDF's text a page at a time, for reading on a board card (F43 step 7): each page's lines
+ *  kept, up to MAX_TEXT in all. [] when it has no text (a scan) or can't be read. */
+export async function pdfPages(bytes: Uint8Array): Promise<{ pages: string[]; cut: boolean }> {
+  try {
+    const doc = await getDocumentProxy(new Uint8Array(bytes));
+    const { text } = await extractText(doc, { mergePages: false });
+    const pages: string[] = [];
+    let room = MAX_TEXT;
+    let cut = false;
+    for (const page of text as string[]) {
+      const t = String(page ?? "").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+      if (t.length > room) {
+        cut = true;
+        if (room > 0) pages.push(t.slice(0, room));
+        break;
+      }
+      pages.push(t);
+      room -= t.length;
+    }
+    return { pages: pages.some((x) => x) ? pages : [], cut };
+  } catch {
+    return { pages: [], cut: false };
+  }
+}
+
 /** Keep a file's words. `""` records that it was read and had none, so it isn't read again. */
 export async function setFileText(vaultId: number, path: string, text: string): Promise<void> {
   await sql`update attachments set text = ${text.replace(/\s+/g, " ").trim().slice(0, MAX_TEXT)} where vault_id = ${vaultId} and path = ${path}`;

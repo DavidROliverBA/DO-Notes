@@ -5,7 +5,7 @@
 // semantic search on, related notes. Refetched, debounced, when the note's updated_at moves.
 
 import { buildExplorer, type ExplorerEdge } from "../../src/explorer";
-import { useGraphData } from "./Graph";
+import { useGraphData } from "../lib/graphData";
 import { addComment, changeComment, type Comment, useComments } from "../lib/comments";
 import { useEffect, useMemo, useState } from "react";
 import { kebabId } from "../../src/aixfId";
@@ -23,9 +23,9 @@ import { openRelationshipBuilder, propKey } from "./RelationshipBuilder";
 
 interface Links {
   /** With the relation property each comes through (F16), empty for a link in the text. */
-  backlinks: { id: number; path: string; title: string; type: string | null; properties: string[] }[];
+  backlinks: { id: number; path: string; title: string; type: string | null; properties: string[]; inText?: string[] }[];
   /** This note's own relation properties and the notes they link to (F31). */
-  relations?: { property: string; id: number; path: string; title: string; type: string | null }[];
+  relations?: { property: string; id: number; path: string; title: string; type: string | null; inText?: boolean }[];
   created_at: string;
   outgoing: { target: string; id: number | null; path: string | null }[];
   related: { id: number; path: string; title: string; similarity: number }[];
@@ -61,6 +61,8 @@ interface Row {
   phrase: { kind: Kind; back: boolean } | null;
   /** Its words read from this note: "comes after". */
   words: string;
+  /** Said on a link in the holder's text (F44), not as a property. */
+  inText?: boolean;
 }
 
 const lower = (s: string) => s.toLowerCase();
@@ -156,14 +158,14 @@ export function RightPanel(p: Props) {
     for (const r of links?.relations ?? []) {
       const phrase = phraseNamed(kinds, r.property);
       const words = phrase ? (phrase.back ? phrase.kind.inverse : phrase.kind.label) : r.property;
-      rows.push({ holder: me, key: r.property, target: summary(r), other: r, phrase, words: lower(words) });
+      rows.push({ holder: me, key: r.property, target: summary(r), other: r, phrase, words: lower(words), inText: r.inText });
     }
     for (const b of links?.backlinks ?? []) {
       if (!b.properties.length) mentions.push(b);
       for (const prop of b.properties) {
         const phrase = phraseNamed(kinds, prop);
         const words = phrase ? (phrase.back ? phrase.kind.label : phrase.kind.inverse) : `As ${prop}`;
-        rows.push({ holder: summary(b), key: prop, target: me, other: b, phrase, words: lower(words) });
+        rows.push({ holder: summary(b), key: prop, target: me, other: b, phrase, words: lower(words), inText: b.inText?.includes(prop) });
       }
     }
   }
@@ -202,7 +204,7 @@ export function RightPanel(p: Props) {
             from: me!.id,
             to: r.other.id,
             ...(k ? { phrase: `${k.rel}${r.words === lower(k.label) ? ">" : "<"}` as const } : { kind: r.key }),
-            replace: { note: r.holder.id, key: r.key, other: r.target },
+            replace: { note: r.holder.id, key: r.key, other: r.target, inText: r.inText },
             onSaved: reload,
           }),
       },
@@ -211,7 +213,7 @@ export function RightPanel(p: Props) {
         icon: "swap",
         hidden: symmetric || !flipped,
         onSelect: () => void change(`Swapped: ${said(r, flipped!)}`, [
-          { note: r.holder.id, key: r.key, remove: r.target },
+          { note: r.holder.id, key: r.key, remove: r.target, inText: r.inText },
           { note: r.target.id, key: r.key, add: linkFor(r.holder, p.notes) },
         ]),
       },
@@ -220,11 +222,11 @@ export function RightPanel(p: Props) {
         icon: "arrow-right",
         hidden: !k || !reversible(k),
         onSelect: () => void change(`Reversed: now kept in ${newHolder.title}`, [
-          { note: r.holder.id, key: r.key, remove: r.target },
+          { note: r.holder.id, key: r.key, remove: r.target, inText: r.inText },
           { note: r.target.id, key: otherKey!, add: linkFor(r.holder, p.notes) },
         ]),
       },
-      { label: "Remove", icon: "trash", danger: true, onSelect: () => void change(`Removed: ${said(r)}`, [{ note: r.holder.id, key: r.key, remove: r.target }]) },
+      { label: r.inText ? "Take the kind off (the link stays)" : "Remove", icon: "trash", danger: true, onSelect: () => void change(`Removed: ${said(r)}`, [{ note: r.holder.id, key: r.key, remove: r.target, inText: r.inText }]) },
     ];
   };
   const item = (b: { id: number; title: string; type: string | null }) => (
@@ -298,10 +300,15 @@ export function RightPanel(p: Props) {
               <h4>{cap(words)}</h4>
               <ul className="link-list rel-rows">
                 {list.map((r) => (
-                  <li key={`${r.holder.id}-${r.key}-${r.target.id}`} data-kept={r.holder.id === p.noteId ? "here" : "there"}>
+                  <li key={`${r.holder.id}-${r.key}-${r.target.id}`} data-in-text={r.inText ? "" : undefined} data-kept={r.holder.id === p.noteId ? "here" : "there"}>
                     <button onClick={() => go(r.other.id)} aria-label={said(r)}>
                       {r.other.type && <Icon name={typeNamed(r.other.type)?.icon ?? "shapes"} size={14} />} {r.other.title}
                     </button>
+                    {r.inText && (
+                      <span className="rel-in-text" title={`Said on the link in ${r.holder.id === p.noteId ? "this note's" : `${r.holder.title}'s`} text`}>
+                        in the text
+                      </span>
+                    )}
                     {p.canWrite !== false && <Menu label={`Change “${said(r)}”`} size={16} items={() => rowMenu(r)} />}
                   </li>
                 ))}
@@ -452,8 +459,13 @@ function InSection({ vaultId, noteId, notes, go }: { vaultId: number; noteId: nu
           </li>
         ))}
       </ul>
-      <button className="quiet small" onClick={() => navigate(`/v/${vaultId}/map?box=${places[0]}`)}>
-        Show on the map
+      <button
+        className="quiet small"
+        onClick={() =>
+          void api<{ id: number }>(`/vaults/${vaultId}/notes/${places[0]}/board`, { method: "POST", body: {} }).then((b) => navigate(noteUrl(vaultId, b.id)), toastError)
+        }
+      >
+        Open as board
       </button>
     </section>
   );

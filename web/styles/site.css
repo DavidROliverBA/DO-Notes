@@ -233,3 +233,40 @@ body.site {
 .site-main input.task {
   margin-right: 4px;
 }
+
+/* A board on a published site (F43 step 7, src/publishBoard.ts): one SVG at the board's own
+   size, scrolling in its frame when it's wider than the page. */
+.site-board {
+  overflow: auto;
+  max-height: 85vh;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg2);
+}
+.site-board-svg { display: block; max-width: none; }
+.site-board-empty { color: var(--muted); }
+.site-board .sb-card > rect,
+.site-board .sb-card > ellipse,
+.site-board .sb-card > polygon { fill: var(--bg); stroke: var(--line); stroke-width: 2; }
+.site-board .sb-group > rect { fill: none; stroke: var(--line); stroke-width: 2; stroke-dasharray: 6 5; }
+.site-board .sb-group > text { fill: var(--muted); font-size: var(--text-small); font-weight: 600; }
+.site-board .sb-arrow line { stroke: var(--muted); stroke-width: 2; }
+.site-board .sb-arrow.sb-dashed line { stroke-dasharray: 8 6; }
+.site-board .sb-arrow.sb-dotted line { stroke-dasharray: 2 5; }
+.site-board .sb-arrow text { fill: var(--text); font-size: var(--text-small); paint-order: stroke; stroke: var(--bg2); stroke-width: 4px; }
+.site-board marker path { fill: var(--muted); }
+.site-board .sb-words { box-sizing: border-box; height: 100%; overflow: hidden; padding: 8px 12px; font-size: var(--text-ui); color: var(--text); }
+.site-board .sb-title { display: block; font-weight: 600; margin-bottom: 4px; }
+.site-board .sb-body > :first-child { margin-top: 0; }
+.site-board .sb-body > :last-child { margin-bottom: 0; }
+.site-board .sb-url { margin: 0; color: var(--muted); font-size: var(--text-small); overflow-wrap: anywhere; }
+.site-board .sb-shape { display: flex; flex-direction: column; justify-content: center; text-align: center; }
+.site-board .sb-ellipse { padding: 12% 16%; }
+.site-board .sb-diamond { padding: 22% 24%; }
+.site-board .sb-c1 > rect, .site-board .sb-c1 > ellipse, .site-board .sb-c1 > polygon, .site-board .sb-c1 line { stroke: var(--tc-red); }
+.site-board .sb-c2 > rect, .site-board .sb-c2 > ellipse, .site-board .sb-c2 > polygon, .site-board .sb-c2 line { stroke: var(--tc-orange); }
+.site-board .sb-c3 > rect, .site-board .sb-c3 > ellipse, .site-board .sb-c3 > polygon, .site-board .sb-c3 line { stroke: var(--tc-yellow); }
+.site-board .sb-c4 > rect, .site-board .sb-c4 > ellipse, .site-board .sb-c4 > polygon, .site-board .sb-c4 line { stroke: var(--tc-green); }
+.site-board .sb-c5 > rect, .site-board .sb-c5 > ellipse, .site-board .sb-c5 > polygon, .site-board .sb-c5 line { stroke: var(--tc-cyan); }
+.site-board .sb-c6 > rect, .site-board .sb-c6 > ellipse, .site-board .sb-c6 > polygon, .site-board .sb-c6 line { stroke: var(--tc-purple); }
+.site-board .sb-private { color: var(--muted); font-style: italic; }

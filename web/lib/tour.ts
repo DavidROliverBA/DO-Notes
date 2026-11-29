@@ -62,7 +62,7 @@ export const TOUR: TourStep[] = [
     before: (env) => env.showLeft(true),
     target: ".sidebar .sidebar-actions",
     title: "Make something",
-    body: "**New** note, a folder, **Today** for today's journal entry, and the **Graph** of how your notes link up.",
+    body: "**New** note, a folder, **Today** for today's journal entry, and a new **board** to lay notes out on.",
   },
   {
     id: "files",
@@ -134,8 +134,8 @@ export const TOUR: TourStep[] = [
     id: "side",
     before: (env) => (env.narrow ? undefined : env.showRight(true)),
     target: '.right-panel .right-tabs, button[aria-label="Side panel"]',
-    title: "Links, graph and AI",
-    body: "What links here, what this links to, the outline, notes like this one, the note's corner of the graph, and your AI assistant (⌘J).",
+    title: "Links and AI",
+    body: "What links here, what this links to, the outline, notes like this one, and your AI agent (⌘J).",
   },
   {
     id: "help",

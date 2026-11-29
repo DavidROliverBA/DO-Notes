@@ -48,7 +48,7 @@ Comments are kept beside the note, never in its Markdown, so the note's text sta
 
 The **bell** at the bottom of the file panel shows how many things are new for you, and lists them, newest first; choosing one opens its note.
 
-- **Mentions:** someone writes `@` and your name (or links `[[Your Name]]`) in a note you can see. Typing `@` in a note lists the collection's people as well as your AI assistants; choosing a person writes `@Name`, and they're told.
+- **Mentions:** someone writes `@` and your name (or links `[[Your Name]]`) in a note you can see. Typing `@` in a note lists the collection's people; choosing a person writes `@Name`, and they're told.
 - **Invitations:** you're invited to a collection, or someone accepts your invitation.
 - **Notes you follow:** **⋯** → **Follow this note**, and you're told when someone else changes it (at most once an hour). **Stop following** is in the same place.
 - **Comments:** someone comments on a note you wrote, or replies to your comment.

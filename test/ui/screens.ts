@@ -6,11 +6,12 @@
 // recreates its own scratch database, `commonplace_screens`. SHOTS_DEVICES=phone (or laptop) takes
 // one device's shots only.
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import postgres from "postgres";
 import puppeteer, { type Page } from "puppeteer-core";
-import { startFakeAi } from "../fakeAi";
+import { serve as serveAgentHelper } from "../../agent-helper/do-notes-agent";
 import { startFakeGitHub, TOKEN } from "../fakeGitHub";
 import { demoFiles } from "../../scripts/demo";
 import { CHROME_ARGS, chromePath } from "./chrome";
@@ -39,9 +40,8 @@ const HELP_SHOTS: Record<string, string> = {
   "laptop-light-7b-settings": "settings",
   "laptop-light-7c-website": "website-settings",
   "laptop-light-7d-website-builder": "website-builder",
-  "laptop-light-8-ai-panel": "ai-panel",
-  "laptop-light-8c-inline": "ai-inline",
-  "laptop-light-9-boyai": "add-assistant",
+  "laptop-light-8-agent-panel": "agent-panel",
+  "laptop-light-9-agents": "agents-on-this-mac",
   "laptop-light-10-type-page": "type-page",
   "laptop-light-10b-typed-note": "typed-note",
   "laptop-light-10c-type-editor": "type-editor",
@@ -56,10 +56,6 @@ const HELP_SHOTS: Record<string, string> = {
   "laptop-light-13d-auto-bar": "github-auto-bar",
   "laptop-light-13f-sending": "github-sending",
   "laptop-light-14-site-page": "published-page",
-  "laptop-light-15-graph": "graph",
-  "laptop-light-15b-graph-filters": "graph-filters",
-  "laptop-light-15d-graph-tab": "graph-tab",
-  "laptop-light-15e-graph-timeline": "graph-timeline",
   "laptop-light-16-diagram": "diagram-and-query",
   "laptop-light-17-search": "search",
   "laptop-light-18-history": "history",
@@ -74,10 +70,30 @@ const admin = postgres(ADMIN_DB, { onnotice: () => {} });
 await admin.unsafe("drop database if exists commonplace_screens with (force)");
 await admin.unsafe("create database commonplace_screens");
 await admin.end();
-const fake = startFakeAi(3394);
+// An agent on this Mac (F46): the helper, naming a fake agent that replays one exchange.
+const HELPER_PORT = 4762;
+const HELPER_CODE = "WXYZ-2345";
+const agentDir = mkdtempSync(join(tmpdir(), "cp-screens-agent-"));
+// A pairing is written to the helper's settings: keep that away from the real ones.
+process.env.DO_NOTES_AGENT_HOME = agentDir;
+process.env.DO_NOTES_AGENT_CONFIG = join(agentDir, "agent-helper.json");
+const agentScript = join(agentDir, "script.json");
+writeFileSync(
+  agentScript,
+  JSON.stringify([
+    [
+      { plan: ["Find what's left on the kitchen", "Make a checklist page"] },
+      { tool: "Search notes: kitchen", kind: "search" },
+      { say: "Your [[Kitchen plan]] has two tasks left: **choose tiles** and **book the electrician**. I'll make a checklist page." },
+      { tool: "Create note: Projects/Kitchen/Checklist", kind: "edit", ask: true },
+      { say: "Left as it is." },
+    ],
+  ]),
+);
+const helper = serveAgentHelper({ port: HELPER_PORT, code: HELPER_CODE, paired: {}, agents: [{ id: "claude", name: "Claude", command: process.execPath, args: [join(import.meta.dir, "..", "fakeAcpAgent.ts")], env: { FAKE_ACP_SCRIPT: agentScript, FAKE_ACP_TITLE: "Claude" } }] }, HELPER_PORT);
 const fakeGh = startFakeGitHub(3385);
 const server = Bun.spawn(["bun", "src/server.ts"], {
-  env: { ...process.env, DATABASE_URL: DB, PORT: String(PORT), ALLOW_SIGNUP: "true", SETUP_TOKEN: "", EMBEDDING_PROVIDER: "hash", SECRETS_KEY: "screens-key", ALLOW_LOCAL_AI: "true", GITHUB_API_URL: "http://localhost:3385", NODE_ENV: "production" },
+  env: { ...process.env, DATABASE_URL: DB, PORT: String(PORT), ALLOW_SIGNUP: "true", SETUP_TOKEN: "", EMBEDDING_PROVIDER: "hash", SECRETS_KEY: "screens-key", AGENT_HELPER_PORT: String(HELPER_PORT), GITHUB_API_URL: "http://localhost:3385", NODE_ENV: "production" },
   stdout: "ignore",
   stderr: "inherit",
 });
@@ -115,7 +131,7 @@ try {
   await api(`/vaults/${vaultId}/notes`, { path: "Types/Meeting.md", content: "---\nicon: calendar\ncolour: amber\nproperties:\n  - name: date\n    kind: date\n  - name: attendees\n    kind: relation\n    type: Person\n    many: true\n---\n# {{title}}\n\n## Agenda\n\n## Actions\n" });
   for (const [name, role, company, phone] of [["Sam Okafor", "Builder", "Okafor & Sons", "07700 900123"], ["Priya Shah", "Designer", "Shah Interiors", "07700 900456"], ["Tom Reed", "Electrician", "Reed Electrical", ""]])
     await api(`/vaults/${vaultId}/notes`, { path: `People/${name}.md`, content: `---\ntype: Person\nrole: ${role}\ncompany: ${company}\n${phone ? `phone: ${phone}\n` : ""}---\n# ${name}\n` });
-  // Earlier meetings, for the graph's timeline.
+  // Earlier meetings.
   await api(`/vaults/${vaultId}/notes`, { path: "Meetings/Survey visit.md", content: '---\ntype: Meeting\ndate: 2026-07-14\nattendees:\n  - "[[Sam Okafor]]"\n---\n# Survey visit\n' });
   await api(`/vaults/${vaultId}/notes`, { path: "Meetings/Quote review.md", content: '---\ntype: Meeting\ndate: 2026-08-21\nattendees:\n  - "[[Sam Okafor]]"\n  - "[[Priya Shah]]"\n---\n# Quote review\n\nAfter the [[Survey visit]].\n' });
   const kickoff = await api(`/vaults/${vaultId}/notes`, { path: "Meetings/Kitchen kickoff.md", content: '---\ntype: Meeting\ndate: 2026-10-08\nattendees:\n  - "[[Sam Okafor]]"\n  - "[[Priya Shah]]"\n---\n# Kitchen kickoff\n\n## Agenda\n- Worktops\n- Lighting\n' });
@@ -138,17 +154,6 @@ try {
     [dayOf(0), "21:40", "Long walk by the harbour; the light was lovely."],
   ] as const)
     await api("/journal", { text, day, time, vaultId });
-
-  await api("/me/assistants", { name: "Claude", provider: "compatible", baseUrl: `${fake.url}/v1`, model: "claude-opus-5-5", apiKey: "screens-fake-key", web: true });
-  // One AI exchange: a search, an answer with a link, and a page proposed for approval.
-  const aiScript = () =>
-    fake.script.push(
-      { text: "Let me check your notes.", calls: [{ name: "search_notes", input: { query: "kitchen" } }] },
-      {
-        text: "Your [[Kitchen plan]] has two tasks left: **choose tiles** and **book the electrician**. Shall I make a checklist page?",
-        calls: [{ name: "create_note", input: { path: "Projects/Kitchen/Checklist", content: "# Kitchen checklist\n\n- [ ] Choose tiles\n- [ ] Book the electrician\n\nFrom [[Kitchen plan]].\n" } }],
-      },
-    );
 
   // A GitHub vault (F14) with two notes changed.
   await api("/me/github", { token: TOKEN }, "PUT");
@@ -174,8 +179,8 @@ try {
   const { slug } = await api(`/vaults/${vaultId}/site/publish`, {});
   await api(`/vaults/${vaultId}/notes`, { path: "Recipes/Flapjacks.md", content: "# Flapjacks\n\n- oats\n- golden syrup" });
 
-  /** The README's picture: the kitchen plan with the file panel and a widened Graph tab on a
-   *  laptop in dark, the same note on an iPhone in light, framed on the accent colour. */
+  /** The README's picture: the kitchen plan with the file panel and an agent at work in a widened
+   *  side panel on a laptop in dark, the same note on an iPhone in light, framed on the accent colour. */
   async function readmeShot() {
     await api(`/vaults/${vaultId}/notes/${kitchen.id}/content`, {
       content: (await api(`/vaults/${vaultId}/notes/${kitchen.id}`)).content.replace("and ==new lighting==.", "and ==new lighting==. Settled at the [[Kitchen kickoff]] with [[Priya Shah]] and [[Tom Reed]]."),
@@ -195,12 +200,28 @@ try {
         const join = await p.$$(".sidebar button").then(async (bs) => { for (const x of bs) if ((await x.evaluate((e) => e.textContent)) === "Join collection") return x; });
         if (join) (await join.click(), await Bun.sleep(600), await p.goto(`${BASE}/v/${vaultId}/n/${kitchen.id}`, { waitUntil: "load" }), await p.waitForSelector(".cm-content"));
         if (!(await p.$(".app.left-open"))) await p.click('button[aria-label="Files"]');
-        if (!(await p.$(".app.right-open"))) await p.click('button[aria-label="Side panel"]');
-        await p.waitForSelector(".right-tabs [role=tab]");
-        await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".right-tabs [role=tab]")].find((t) => t.textContent?.includes("Graph"))?.click());
-        await p.waitForSelector(".local-graph .graph-canvas");
-        await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".local-graph button")].find((t) => t.textContent === "Show more")?.click());
-        await Bun.sleep(3500);
+        // Pair with the agent helper, then ask the agent in the side panel (⌘J): its plan, a
+        // search, its answer and its question before it writes.
+        await p.click('button[aria-label="Settings"]');
+        await p.waitForSelector(".settings-nav");
+        await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".settings-nav button")].find((b) => b.textContent?.includes("Agents"))!.click());
+        await p.waitForSelector('.agents-here[data-helper="unpaired"]');
+        await p.type('.agents-here input[aria-label="The helper\'s pairing code"]', HELPER_CODE);
+        await p.keyboard.press("Enter");
+        await p.waitForSelector('.agents-here[data-helper="paired"]');
+        await p.keyboard.press("Escape");
+        await p.waitForFunction(() => !document.querySelector(".settings-nav"));
+        await p.evaluate(() => document.querySelectorAll<HTMLButtonElement>(".toast button").forEach((b) => b.click()));
+        await p.waitForFunction(() => !document.querySelector(".toast"));
+        await p.keyboard.down(MOD);
+        await p.keyboard.press("j");
+        await p.keyboard.up(MOD);
+        const box = await p.waitForSelector('.agent-chat[data-status="ready"] textarea');
+        await box!.click();
+        await p.keyboard.type("What's left on the kitchen?");
+        await p.keyboard.press("Enter");
+        await p.waitForSelector(".agent-ask");
+        await Bun.sleep(1200);
       } else await Bun.sleep(1200);
       const png = Buffer.from(await p.screenshot({ type: "png" })).toString("base64");
       await p.close();
@@ -415,52 +436,41 @@ try {
         await Bun.sleep(400);
       }
 
-      // The AI: the side panel with a change to approve, then the @name box (a sheet on a phone).
+      // An agent on this Mac (F46): pair this browser in Settings → Agents, then the side panel
+      // with the agent's plan, a tool, its answer and a question before it writes.
       if (device === "laptop") {
+        await p.click('button[aria-label="Settings"]');
+        await p.waitForSelector(".settings-nav");
+        await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".settings-nav button")].find((b) => b.textContent?.includes("Agents"))!.click());
+        await p.waitForSelector('.agents-here[data-helper="unpaired"]');
+        await p.type('.agents-here input[aria-label="The helper\'s pairing code"]', HELPER_CODE);
+        await p.keyboard.press("Enter");
+        await p.waitForSelector('.agents-here[data-helper="paired"]');
+        await Bun.sleep(300);
+        await shot(p, `${tag}-9-agents`);
+        await p.keyboard.press("Escape");
+        await p.waitForFunction(() => !document.querySelector(".settings-nav"));
+        await p.evaluate(() => document.querySelectorAll<HTMLButtonElement>(".toast button").forEach((b) => b.click()));
+        await p.waitForFunction(() => !document.querySelector(".toast"));
         await p.keyboard.down(MOD);
         await p.keyboard.press("j");
         await p.keyboard.up(MOD);
-      } else {
-        // Typing scrolled the note and the header tucked away: focus brings it back.
-        await p.focus('button[aria-label="Side panel"]');
-        await p.waitForSelector(".app:not(.chrome-hidden)");
-        await Bun.sleep(400);
-        await p.click('button[aria-label="Side panel"]');
-        await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".right-tabs [role=tab]")].find((b) => b.textContent?.includes("AI"))?.click());
-      }
-      const box = await p.waitForSelector(".ai-panel textarea");
-      await p.click(".ai-panel .ai-web"); // the web on for this conversation: the globe lights up
-      aiScript();
-      await box!.click();
-      await p.keyboard.type("What's left on the kitchen?");
-      await p.keyboard.press("Enter");
-      await p.waitForSelector(".ai-change");
-      await shot(p, `${tag}-8-ai-panel`);
-      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".ai-change button")].find((b) => b.textContent === "Discard")!.click());
-      await Bun.sleep(300);
-      if (device === "phone") await p.click('button[aria-label="Close the side panel"]');
-      else {
+        const box = await p.waitForSelector('.agent-chat[data-status="ready"] textarea');
+        await box!.click();
+        await p.keyboard.type("What's left on the kitchen?");
+        await p.keyboard.press("Enter");
+        await p.waitForSelector(".agent-ask");
+        await Bun.sleep(300);
+        await shot(p, `${tag}-8-agent-panel`);
+        await p.click('.agent-ask button[data-kind="reject_once"]');
+        await p.waitForSelector('.agent-chat[data-status="ready"]');
+        await p.click('button[aria-label="Discard and start a new conversation"]');
         await p.keyboard.down(MOD);
         await p.keyboard.press("j");
         await p.keyboard.up(MOD);
+        await Bun.sleep(300);
+        await p.click(".cm-content");
       }
-      await p.click(".cm-content");
-      await p.keyboard.down(MOD);
-      await p.keyboard.press("End");
-      await p.keyboard.up(MOD);
-      await p.keyboard.press("Enter");
-      await p.keyboard.type("@Cl");
-      await p.waitForSelector(".cm-tooltip-autocomplete");
-      await shot(p, `${tag}-8b-mention`);
-      await Bun.sleep(150);
-      await p.keyboard.press("Enter");
-      await p.waitForSelector(".ai-chat textarea");
-      fake.script.push({ text: "Quartz worktops, an oak floor and new lighting, agreed with [[Contractors]]." });
-      await p.keyboard.type("Summarise the decisions");
-      await p.keyboard.press("Enter");
-      await p.waitForFunction(() => [...document.querySelectorAll(".ai-reply")].some((e) => e.textContent?.includes("Quartz")));
-      await shot(p, `${tag}-8c-inline`);
-      await p.click('button[aria-label="Discard"]');
 
       // Types: a type page, and a typed note with its chip and properties.
       await p.goto(`${BASE}/v/${vaultId}/t/Person`, { waitUntil: "load" });
@@ -472,24 +482,7 @@ try {
       await p.goto(`${BASE}/v/${vaultId}/journal`, { waitUntil: "load" });
       await p.waitForSelector(".journal-day");
       await shot(p, `${tag}-12c-journal`);
-      // The timeline (F21): the meetings from July to September, the later ones faded.
-      await p.goto(`${BASE}/v/${vaultId}/graph?type=Meeting&from=2026-07-01&to=2026-09-30`, { waitUntil: "load" });
-      await p.waitForSelector(".graph-timeline");
-      await Bun.sleep(3500);
-      await shot(p, `${tag}-15e-graph-timeline`);
       if (device === "laptop") {
-        await p.goto(`${BASE}/v/${vaultId}/graph`, { waitUntil: "load" });
-        await p.waitForSelector(".graph-canvas");
-        await Bun.sleep(3500);
-        await shot(p, `${tag}-15-graph`);
-        // The filters panel, and the graph centred on a note with its property labels.
-        await p.click(".graph-bar button[aria-expanded]");
-        await p.waitForSelector(".graph-filters");
-        await shot(p, `${tag}-15b-graph-filters`);
-        await p.goto(`${BASE}/v/${vaultId}/graph?note=${kickoff.id}`, { waitUntil: "load" });
-        await p.waitForSelector(".graph-canvas");
-        await Bun.sleep(3500);
-        await shot(p, `${tag}-15c-graph-around`);
         await p.goto(`${BASE}/v/${vaultId}/n/${timeline.id}`, { waitUntil: "load" });
         await p.waitForFunction(() => !!document.querySelector(".mermaid-diagram")?.shadowRoot?.querySelector("svg"));
         await p.waitForSelector(".dataview-block table");
@@ -599,16 +592,6 @@ try {
         await shot(p, `${tag}-10d-new-type`);
         await p.keyboard.press("Escape");
       }
-      // The side panel's Graph tab: the meeting with its attendees, labelled.
-      await p.goto(`${BASE}/v/${vaultId}/n/${kickoff.id}`, { waitUntil: "load" });
-      await p.waitForSelector(".cm-content");
-      if (!(await p.$(".app.right-open"))) await p.click('button[aria-label="Side panel"]');
-      await p.waitForSelector(".right-tabs [role=tab]");
-      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".right-tabs [role=tab]")].find((b) => b.textContent?.includes("Graph"))?.click());
-      await p.waitForSelector(".local-graph .graph-canvas");
-      await Bun.sleep(3000);
-      await shot(p, `${tag}-15d-graph-tab`);
-      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".right-tabs [role=tab]")].find((b) => b.textContent?.includes("Links"))?.click());
       if (device === "phone") await p.evaluate(() => document.querySelector<HTMLButtonElement>('button[aria-label="Close the side panel"]')?.click());
       await p.goto(`${BASE}/v/${vaultId}/n/${kickoff.id}`, { waitUntil: "load" });
       await p.waitForSelector(".cm-content");
@@ -688,17 +671,6 @@ try {
       await shot(p, `${tag}-7d-website-builder`);
       await p.keyboard.press("Escape");
       await p.evaluate(() => document.querySelector<HTMLElement>(".modal-backdrop")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-      await p.keyboard.down(MOD);
-      await p.keyboard.press("k");
-      await p.keyboard.up(MOD);
-      if (device === "laptop") {
-        await p.waitForSelector(".palette input");
-        await p.keyboard.type("add an ai");
-        await p.keyboard.press("Enter");
-        await p.waitForSelector(".assistant-form");
-        await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".assistant-form [role=radio]")].find((b) => b.textContent === "relaxAI")!.click());
-        await shot(p, `${tag}-9-boyai`);
-      }
       // Help: its start, and a page with pictures (on a phone, the topics first).
       await p.goto(`${BASE}/v/${vaultId}/n/${kitchen.id}`, { waitUntil: "load" });
       await p.waitForSelector(".cm-content");
@@ -766,7 +738,7 @@ try {
   await browser.close();
   if (!README) console.log(`Screenshots in ${OUT}/`);
 } finally {
-  fake.stop();
+  helper.stop();
   fakeGh.stop();
   server.kill();
 }

@@ -113,6 +113,17 @@
   text-decoration: none;
   color: var(--accent);
 }
+/* The kind said on a link (F44): (supports:: [[Survey]]) reads "supports Survey". */
+.markdown .link-kind,
+.cm-lp-kind {
+  padding: 1px 8px;
+  margin-right: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--muted);
+  font-size: var(--text-ui-sm);
+  white-space: nowrap;
+}
 .markdown .internal-link:hover {
   text-decoration: underline;
 }

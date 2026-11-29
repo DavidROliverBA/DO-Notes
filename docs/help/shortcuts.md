@@ -16,6 +16,7 @@ On Windows and Linux, use Ctrl where it says ⌘.
 | `⌘⇧F` | Search |
 | `⌘\` | Show or hide the file panel |
 | `⌘J` | The AI side panel |
+| `⌥L` | Listen: read the note aloud, or stop |
 | `Esc` | Close a dialog or menu, or leave focus mode |
 
 ## While writing

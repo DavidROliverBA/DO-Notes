@@ -4,7 +4,9 @@
 // day, and the type editor's saves and renames. Every change is written into the markdown.
 
 import { HttpError } from "./auth";
+import { kebabId } from "./aixfId";
 import { sql } from "./db";
+import { withInline } from "./inlineKinds";
 import { normalisePath, normaliseTarget } from "./markdown";
 import * as notes from "./notes";
 import { settings } from "./settings";
@@ -88,15 +90,19 @@ export async function backlinksWithProperty(vaultId: number, noteId: number) {
   };
   const back = await notes.backlinks(vaultId, noteId);
   if (!back.length) return [];
-  const rows = await sql`select id, frontmatter, type_name from notes where id in ${sql(back.map((b) => b.id))}`;
+  const rows = await sql`select id, frontmatter, inline_rels, type_name from notes where id in ${sql(back.map((b) => b.id))}`;
   const byId = new Map(rows.map((r) => [Number(r.id), r]));
   return back.map((b) => {
     const r = byId.get(Number(b.id));
-    const fm = (r?.frontmatter ?? {}) as Record<string, unknown>;
-    const properties = Object.entries(fm)
-      .filter(([k, v]) => k !== "type" && linkTargets(v).some(pointsHere))
-      .map(([k]) => k);
-    return { ...b, type: (r?.type_name as string | null) ?? null, properties };
+    const properties: string[] = [];
+    // The ones said on a link in that note's text (F44), which are changed there, not as properties.
+    const inText: string[] = [];
+    for (const [k, v, text] of withInline(r?.frontmatter, r?.inline_rels)) {
+      if (k === "type" || !linkTargets(v).some(pointsHere) || properties.some((p) => kebabId(p) === kebabId(k))) continue;
+      properties.push(k);
+      if (text) inText.push(k);
+    }
+    return { ...b, type: (r?.type_name as string | null) ?? null, properties, inText };
   });
 }
 
@@ -104,16 +110,15 @@ export async function backlinksWithProperty(vaultId: number, noteId: number) {
  *  side of its relationships, as `backlinksWithProperty` is the other notes' side. */
 export async function relationsFrom(vaultId: number, noteId: number) {
   const me = await notes.getNote(vaultId, noteId);
-  const fm = (me.frontmatter ?? {}) as Record<string, unknown>;
-  const out: { property: string; id: number; path: string; title: string; type: string | null }[] = [];
+  const out: { property: string; id: number; path: string; title: string; type: string | null; inText?: boolean }[] = [];
   const seen = new Set<string>();
-  for (const [k, v] of Object.entries(fm)) {
+  for (const [k, v, inText] of withInline(me.frontmatter, me.inline_rels)) {
     if (k === "type") continue;
     for (const t of linkTargets(v)) {
       const hit = await notes.resolveLink(vaultId, t);
-      if (!hit || Number(hit.id) === noteId || /\.canvas$/i.test(hit.path) || seen.has(`${k}\u0000${hit.id}`)) continue;
-      seen.add(`${k}\u0000${hit.id}`);
-      out.push({ property: k, id: Number(hit.id), path: hit.path, title: "", type: null });
+      if (!hit || Number(hit.id) === noteId || /\.canvas$/i.test(hit.path) || seen.has(`${kebabId(k)}\u0000${hit.id}`)) continue;
+      seen.add(`${kebabId(k)}\u0000${hit.id}`);
+      out.push({ property: k, id: Number(hit.id), path: hit.path, title: "", type: null, ...(inText ? { inText } : {}) });
     }
   }
   if (!out.length) return out;

@@ -44,7 +44,7 @@ afterAll(async () => {
 });
 
 /** Fill the private file system with FILES and make the folder picker return it. */
-async function freshFolder(p: Page) {
+async function freshFolder(p: Page, files: Record<string, string> = FILES) {
   await p.evaluate(async (files) => {
     const root = await navigator.storage.getDirectory();
     for await (const name of (root as any).keys()) await root.removeEntry(name, { recursive: true });
@@ -57,7 +57,7 @@ async function freshFolder(p: Page) {
       await w.close();
     }
     (window as any).showDirectoryPicker = async () => root;
-  }, FILES);
+  }, files);
 }
 
 const readFile = (p: Page, path: string) =>
@@ -332,7 +332,8 @@ describe("standalone, with a folder", () => {
     await page.waitForSelector(".palette input");
     // Server features aren't offered.
     const titles = await page.$$eval(".palette .palette-title", (t) => t.map((x) => x.textContent));
-    expect(titles).toContain("Graph view");
+    expect(titles).toContain("New board");
+    expect(titles).not.toContain("Graph view"); // the graph view has gone
     expect(titles).toContain("Bold");
     for (const t of ["Version history", "Settings", "Ask AI in the side panel", "Journal", "New journal entry", "Move to Trash", "Take the tour"]) expect(titles).not.toContain(t);
     await page.type(".palette input", "today's note");
@@ -363,6 +364,7 @@ describe("standalone, with a folder", () => {
   });
 
   test("a bookmark and a saved search in the file panel", async () => {
+    await page.waitForSelector(".note-actions button[aria-label='More']"); // the title shows before the note's buttons
     await page.click(".note-actions button[aria-label='More']");
     await clickText(page, ".menu .menu-item", "Bookmark");
     await page.waitForFunction(() => [...document.querySelectorAll(".shortcuts .type-row")].some((b) => b.textContent === "Standup"));
@@ -386,15 +388,6 @@ describe("standalone, with a folder", () => {
     await page.waitForFunction(() => [...document.querySelectorAll(".tasks-page .task-text")].some((t) => t.textContent === "water the beans"));
     await page.click(".tasks-page input[aria-label^='water the beans']");
     await until(async () => (await readFile(page, "Chores.md")).includes("- [x] water the beans"));
-  });
-
-  test("the graph draws the folder's notes and links", async () => {
-    await clickText(page, ".sidebar-actions button", "Graph");
-    await page.waitForSelector(".graph-stage [aria-label^='Graph of']");
-    const label = await page.$eval(".graph-stage [aria-label^='Graph of']", (e) => e.getAttribute("aria-label")!);
-    const [, notes, links] = /(\d+) notes and (\d+) links/.exec(label)!;
-    expect(Number(notes)).toBeGreaterThan(10);
-    expect(Number(links)).toBeGreaterThanOrEqual(2); // Welcome and the plan link to each other
   });
 });
 
@@ -429,6 +422,8 @@ describe("standalone, with several folders", () => {
     // Open another: the welcome screen, with a way back, then the second folder.
     await p.select("select[aria-label='Collection']", "add");
     await p.waitForSelector(".login-card");
+    // The folders opened before are listed a moment after the card shows.
+    await p.waitForFunction(() => [...document.querySelectorAll(".login-card button")].some((b) => b.textContent?.trim() === "Go to Garden"));
     expect(await p.$$eval(".login-card button", (b) => b.map((x) => x.textContent?.trim()))).toEqual(expect.arrayContaining(["Go to Garden", "Open another folder", "Back to Garden"]));
     await clickText(p, ".login-card button", "Open another folder");
     await p.waitForFunction(() => (document.querySelector("select[aria-label='Collection']") as HTMLSelectElement | null)?.selectedOptions[0]?.textContent === "Work");
@@ -509,6 +504,58 @@ describe("standalone, with picked files", () => {
   });
 });
 
+describe("standalone, by relationships", () => {
+  test("the explorer (F42): notes under what they're part of; a new note under one, and a note dragged under another, are written to their files", async () => {
+    const p = await browser.newPage();
+    try {
+      await p.setViewport({ width: 1280, height: 800 });
+      await p.goto(`http://localhost:${PORT}/`);
+      await p.waitForSelector(".login-card");
+      await freshFolder(p, {
+        "House.md": "# House\n",
+        "Kitchen.md": '---\npart-of: "[[House]]"\n---\n# Kitchen\n',
+        "Tiles.md": '---\npart-of: "[[Kitchen]]"\n---\n# Tiles\n',
+        "Stray.md": "# Stray\n",
+      });
+      await clickText(p, ".login-card button", "Open a folder");
+      await p.waitForSelector(".sidebar .tree-row.note");
+      await clickText(p, ".tree-switch button", "Relationships");
+      await p.waitForSelector(".explorer .x-row");
+      const rows = () => p.$$eval(".explorer:first-of-type .x-row .x-link", (r) => r.map((x) => x.textContent?.trim()));
+      expect(await rows()).toEqual(["House"]);
+      await p.click('.x-toggle[aria-label="Open House"]');
+      await p.waitForSelector('.x-toggle[aria-label="Open Kitchen"]');
+      await p.click('.x-toggle[aria-label="Open Kitchen"]');
+      await until(async () => JSON.stringify(await rows()) === JSON.stringify(["House", "Kitchen", "Tiles"]));
+      // A new note under Kitchen starts with its part-of written.
+      await p.click('button[aria-label="New note under Kitchen"]');
+      await until(async () => (await readFile(p, "Untitled.md").catch(() => "")).includes('part-of: "[[Kitchen]]"'));
+      // Stray is in nothing yet: dragged onto House, its file says so.
+      await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".explorer .tree-toggle")].find((b) => b.textContent?.includes("Loose notes"))!.click());
+      const centre = async (label: string) => {
+        const h = await p.evaluateHandle((label) => [...document.querySelectorAll<HTMLElement>(".explorer .x-row")].find((r) => r.querySelector(".x-link")?.textContent?.trim() === label)!, label);
+        const b = (await h.asElement()!.boundingBox())!;
+        return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      };
+      await until(async () => (await p.$$eval(".explorer .x-link", (r) => r.map((x) => x.textContent?.trim()))).includes("Stray"));
+      const from = await centre("Stray");
+      const to = await centre("House");
+      await p.mouse.move(from.x, from.y);
+      await p.mouse.down();
+      for (let i = 1; i <= 10; i++) await p.mouse.move(from.x + ((to.x - from.x) * i) / 10, from.y + ((to.y - from.y) * i) / 10);
+      await p.mouse.up();
+      await until(async () => (await readFile(p, "Stray.md")).includes("part-of:") && (await readFile(p, "Stray.md")).includes("[[House]]"));
+      // The choice is remembered, and Folders is one click back.
+      expect(await p.evaluate(() => localStorage.getItem("cp-standalone-view"))).toBe("relationships");
+      await clickText(p, ".tree-switch button", "Folders");
+      await p.waitForSelector(".sidebar .tree .tree-row.note");
+    } finally {
+      await p.evaluate(() => localStorage.removeItem("cp-standalone-view")).catch(() => {});
+      await p.close();
+    }
+  });
+});
+
 describe("standalone, with a large folder", () => {
   // A large vault: 3,500 notes in 870 folders with 7 links each. Typing once re-ran every
   // backlink lookup over the whole list (7.6 s a key); now it must keep up with typing.
@@ -541,7 +588,9 @@ describe("standalone, with a large folder", () => {
     const start = Date.now();
     await clickText(p, ".login-card button", "Open a folder");
     await p.waitForSelector(".cm-content");
-    expect(Date.now() - start).toBeLessThan(5000);
+    // GitHub's runners are shared and now and then half as fast (5.2 s seen for what takes 2 s
+    // here), so the budget there is looser. Typing, below, is the regression this guards.
+    expect(Date.now() - start).toBeLessThan(process.env.CI ? 10_000 : 5000);
     await p.click(".cm-content");
     const times = await p.evaluate(async () => {
       const out: number[] = [];
@@ -689,5 +738,74 @@ describe("standalone, keeping up with the folder", () => {
     await p.waitForSelector(".note-title");
     expect(await p.evaluate(() => (window as any).fake.calls.includes("pick"))).toBe(false);
     await p.close();
+  });
+});
+
+describe("standalone, boards (F43 step 7)", () => {
+  const BOARD = JSON.stringify({
+    nodes: [
+      { id: "w", type: "file", file: "Welcome.md", x: 0, y: 0, width: 360, height: 220 },
+      { id: "t", type: "text", text: "Ask about the roof", x: 420, y: 0, width: 260, height: 120 },
+    ],
+    edges: [{ id: "e", fromNode: "t", toNode: "w", label: "about" }],
+  });
+  let p: Page;
+  beforeAll(async () => {
+    p = await browser.newPage();
+    await p.setViewport({ width: 1280, height: 800 });
+    await p.goto(`http://localhost:${PORT}/`);
+    await p.waitForSelector(".login-card");
+    await freshFolder(p, { "Welcome.md": "# Welcome\n\nHello from the folder.\n", "Plans/Sketch.canvas": BOARD });
+    await clickText(p, ".login-card button", "Open a folder");
+    await p.waitForSelector(".sidebar .tree-row.note");
+  });
+  afterAll(() => p?.close());
+
+  test("a .canvas in the folder opens as a board: its cards, a note's text on its card, its arrow", async () => {
+    await p.waitForFunction(() => [...document.querySelectorAll(".sidebar .tree-row")].some((r) => r.textContent?.trim() === "Sketch"));
+    await clickText(p, ".sidebar .tree-row", "Sketch");
+    await p.waitForSelector(".board .react-flow__node");
+    await until(async () => (await p.$$(".board .react-flow__node")).length === 2);
+    await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Hello from the folder."));
+    expect(await p.$eval(".board-text .board-body", (e) => e.textContent)).toContain("Ask about the roof");
+    expect((await p.$$(".board .react-flow__edge")).length).toBe(1);
+    expect(await readFile(p, "Plans/Sketch.canvas")).toBe(BOARD); // opening it changes nothing
+  });
+
+  test("a card written on the board is saved to the file as JSON Canvas, the rest kept", async () => {
+    const pane = (await (await p.$(".board .react-flow__pane"))!.boundingBox())!;
+    await p.mouse.click(pane.x + 80, pane.y + pane.height - 120, { count: 2 });
+    await p.waitForSelector(".board-text-edit");
+    await p.keyboard.type("Measure the loft");
+    await p.mouse.click(pane.x + 40, pane.y + pane.height - 20);
+    await until(async () => (await readFile(p, "Plans/Sketch.canvas")).includes("Measure the loft"));
+    const saved = JSON.parse(await readFile(p, "Plans/Sketch.canvas"));
+    expect(saved.nodes).toHaveLength(3);
+    expect(saved.nodes.find((n: { id: string }) => n.id === "w")).toMatchObject({ type: "file", file: "Welcome.md", x: 0, y: 0 });
+    expect(saved.edges).toMatchObject([{ fromNode: "t", toNode: "w", label: "about" }]);
+  });
+
+  test("a note card's title opens the note; the note's backlinks list the board", async () => {
+    await p.click(".board-note .board-note-open");
+    await p.waitForSelector(".cm-content");
+    expect(await p.$eval(".cm-content", (e) => e.textContent)).toContain("Hello from the folder.");
+    await p.waitForFunction(() => [...document.querySelectorAll(".right-panel, .panel-right, aside")].some((e) => e.textContent?.includes("Sketch")));
+  });
+
+  test("⌘K → New board makes an empty .canvas and opens it", async () => {
+    await press(p, "k");
+    await p.waitForSelector(".palette input");
+    await p.keyboard.type("New board");
+    await Bun.sleep(150);
+    await p.keyboard.press("Enter");
+    await p.waitForSelector("[data-dialog-input]");
+    await p.keyboard.down(MOD);
+    await p.keyboard.press("a");
+    await p.keyboard.up(MOD);
+    await p.keyboard.type("Garden");
+    await p.keyboard.press("Enter");
+    await p.waitForSelector(".board .board-empty");
+    await until(async () => (await readFile(p, "Garden.canvas").catch(() => "")).includes('"nodes"'));
+    expect(JSON.parse(await readFile(p, "Garden.canvas"))).toEqual({ nodes: [], edges: [] });
   });
 });

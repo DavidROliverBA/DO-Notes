@@ -8,8 +8,6 @@
 
 import type { BoardActions } from "../components/Board";
 import type { EditorHandle } from "../components/Editor";
-import type { Assistant } from "./ai";
-import { panel } from "./aiPanel";
 import type { Mode } from "../components/NoteView";
 import { formatDate, isoDay } from "./templates";
 import { chooseDialog, promptDialog, toast, toastError } from "../ui/overlays";
@@ -68,14 +66,17 @@ export interface AppActions {
   canWrite: boolean;
   findNote(): void;
   search(): void;
-  graph(): void;
-  /** The map (F42 step 3). */
-  map?: () => void;
-  /** The graph page centred on the open note (null when no note is open). */
-  graphHere: (() => void) | null;
   /** Every task in the vault. */
   tasks(): void;
   journal(): void;
+  /** Check this collection (F44, src/collectionCheck.ts). */
+  check?: () => void;
+  /** The Book page (F45), in a collection set up as a book. */
+  book?: () => void;
+  /** Draw one of the book's boards, or bring it up to date, and open it (F45 step 4). */
+  bookBoard?: (which: "cast" | "threads") => void;
+  /** Ask the assistant for one of the book's jobs, on the open chapter if there is one (F45 step 5). */
+  bookAsk?: (job: "draft" | "critique" | "check") => void;
   /** Review of saved articles (src/review.ts). */
   review?: () => void;
   home(): void;
@@ -86,6 +87,7 @@ export interface AppActions {
   newTyped(type?: string): void;
   newType(): void;
   /** A new, empty board (F11). */
+  newBoard(): void;
   /** Save a web page as a Weblink note. */
   saveLink(): void;
   isAdmin: boolean;
@@ -104,8 +106,6 @@ export interface AppActions {
   importRecall?: () => void;
   /** F24: the assistant, given the last seven days of the journal. */
   reflect(): void;
-  /** /boyai: add an assistant. */
-  addAssistant(): void;
   exportHref: string;
   /** The open collection's id. */
   vaultId: number;
@@ -138,6 +138,9 @@ export interface NoteActions {
   readOnly: boolean;
   /** Summarise a Weblink note's saved article (editors, when there's an article). */
   summarise?(): void;
+  /** F44: the assistant fills in the knowledge fields, suggests relationships and checks the
+   *  note against its sources; a person marks it as verified (editors; not boards). */
+  knowledge?: { fill(): void; suggest(): void; check(): void; verify(): void; unverify: (() => void) | null };
   /** F30 step 4: send this Weblink note's address to Longview (only when it's on). */
   sendToLongview?(): void;
   /** F41: a note of a landscape brought in from Floe: update it, open it in Floe. */
@@ -148,6 +151,10 @@ export interface NoteActions {
   shareLink?(): void;
   /** Publish to Medium: share the note in a form Medium imports (editors only, as sharing). */
   publishToMedium?(): void;
+  /** Listen (F47): read the note aloud from the cursor, or stop (where speech is there; not boards). */
+  listen?(): void;
+  /** Record with Kokoro (F47): the note read by Kokoro on this Mac, saved with it (editors). */
+  recordKokoro?(): void;
   /** L3: comment on the selected words (absent for viewers and the standalone file). */
   comment?(): void;
   /** F39: whether you follow this note, and following or not. */
@@ -166,8 +173,10 @@ export interface NoteActions {
   moveTo(): void;
   /** Put it under another note (F42: writes its part-of). */
   placeUnder?: () => void;
-  /** Open the map with only this note and what's in it (F42 step 6). */
-  openAsMap?: () => void;
+  /** Open the board of what's part of this note, made when first asked for (F43 step 6). */
+  openAsBoard?: () => void;
+  /** Open the board of this note and everything related to it, made when first asked for. */
+  relatedBoard?: () => void;
   /** Copy or move it to another of your vaults; `canSend` when there's one you can add to. */
   sendTo(move: boolean): void;
   canSend: boolean;
@@ -178,35 +187,21 @@ export interface NoteActions {
   bookmark(): void;
   bookmarked: boolean;
   /** The `@name` chat box at the cursor: with this assistant, else the last one used. */
-  askHere(a?: Assistant): void;
   /** Turn the selection (or the line) into a note of a type, leaving a link in its place. */
   makeTyped(): void;
   vaultId: number;
   /** Its look (F28): the emoji icon, the cover property as written, and the page width. */
   look: { icon: string | null; cover: string | null; width: "wide" | "full" | null };
 }
-/** The open map (F42 step 6). */
-export interface MapActions {
-  /** Every relationship on the map as a sentence (for screen readers, and to check). */
-  listRelationships(): void;
-  /** The selected note, if any. */
-  selected: string | null;
-  relateTo(): void;
-  tidyHere(): void;
-  /** Open the selected box as a map of its own. */
-  openAsMap: (() => void) | null;
-}
-
 export interface Ctx {
   app: AppActions | null;
   sidebar: SidebarActions | null;
   note: NoteActions | null;
   /** An open board (F11). */
   board: BoardActions | null;
-  map: MapActions | null;
 }
 
-const ctx: Ctx = { app: null, sidebar: null, note: null, board: null, map: null };
+const ctx: Ctx = { app: null, sidebar: null, note: null, board: null };
 // The standalone file (standalone/) has no server, so it offers only the commands that work
 // without one: offerOnly() names them, and every list below leaves the rest out.
 let only: Set<string> | null = null;
@@ -349,26 +344,6 @@ export const COMMANDS: Command[] = [
     run: (c) => ed(c).addRelationship(),
   },
 
-  {
-    id: "insert.ai",
-    title: "Ask AI here",
-    group: "Insert",
-    icon: "sparkle",
-    keywords: "assistant claude chat @ write summarise",
-    slash: true,
-    when: editing,
-    run: (c) => c.note!.askHere(),
-  },
-  {
-    id: "ai.add",
-    title: "Add an AI assistant",
-    group: "Collection",
-    icon: "sparkle",
-    keywords: "boyai bring your own ai key claude openai model",
-    slash: true,
-    when: (c) => !!c.app,
-    run: (c) => c.app!.addAssistant(),
-  },
 
   // ── This note (the ⋯ menu) ─────────────────────────────────────────────────────────────
   { id: "note.source", title: "Source mode", group: "View", icon: "code", keywords: "markdown raw", noteMenu: true, when: (c) => writable(c) && c.note!.mode !== "source", run: (c) => c.note!.setMode("source") },
@@ -380,6 +355,11 @@ export const COMMANDS: Command[] = [
   { id: "note.floe-open", title: "Open in Floe", group: "Note", icon: "globe", keywords: "floe landscape architecture model", noteMenu: true, when: (c) => !!c.note?.floe?.open, run: (c) => c.note!.floe!.open!() },
   { id: "note.floe-diagrams", title: "Update Floe diagrams", group: "Note", icon: "graph", keywords: "floe mermaid c4 refresh diagram", noteMenu: true, when: (c) => !!c.note?.floeDiagrams && writable(c), run: (c) => c.note!.floeDiagrams!() },
   { id: "note.summarise", title: "Summarise article", group: "Note", icon: "sparkle", keywords: "summary summarise summarize ai key points tags article weblink read later recall", noteMenu: true, when: (c) => !!c.note?.summarise, run: (c) => c.note!.summarise!() },
+  { id: "note.fill-fields", title: "Fill in knowledge fields…", group: "Note", icon: "sparkle", keywords: "assistant ai okf ai-xf description status sources stale provenance metadata summary", noteMenu: true, when: (c) => !!c.note?.knowledge, run: (c) => c.note!.knowledge!.fill() },
+  { id: "note.suggest-links", title: "Suggest relationships…", group: "Note", icon: "link", keywords: "assistant ai typed links kinds depends supports contradicts supersedes part of ai-xf relate", noteMenu: true, when: (c) => !!c.note?.knowledge, run: (c) => c.note!.knowledge!.suggest() },
+  { id: "note.check-sources", title: "Check against sources…", group: "Note", icon: "search", keywords: "assistant ai verify verified fact check sources trust", noteMenu: true, when: (c) => !!c.note?.knowledge, run: (c) => c.note!.knowledge!.check() },
+  { id: "note.verify", title: "Mark as verified", group: "Note", icon: "check-plain", keywords: "verified reviewed trust checked okf ai-xf approve sign off", noteMenu: true, when: (c) => !!c.note?.knowledge, run: (c) => c.note!.knowledge!.verify() },
+  { id: "note.unverify", title: "Take the last verification back", group: "Note", icon: "x", keywords: "unverify verified trust undo", noteMenu: true, when: (c) => !!c.note?.knowledge?.unverify, run: (c) => c.note!.knowledge!.unverify!() },
   { id: "note.longview", title: "Send to Longview…", group: "Note", icon: "send", keywords: "longview save url article knowledge base weblink", noteMenu: true, when: (c) => !!c.note?.sendToLongview, run: (c) => c.note!.sendToLongview!() },
   { id: "note.share", title: "Share by link…", group: "Note", icon: "globe", keywords: "public read only page send someone url private link", noteMenu: true, when: (c) => !!c.note?.shareLink, run: (c) => c.note!.shareLink!() },
   { id: "note.medium", title: "Publish to Medium…", group: "Note", icon: "upload", keywords: "medium blog article story import post publish share", noteMenu: true, when: (c) => !!c.note?.publishToMedium, run: (c) => c.note!.publishToMedium!() },
@@ -387,6 +367,8 @@ export const COMMANDS: Command[] = [
   { id: "note.follow", title: "Follow this note", group: "Note", icon: "eye", keywords: "watch notify subscribe changes tell me", noteMenu: true, when: (c) => !!c.note?.setFollowing && !c.note.following, run: (c) => c.note!.setFollowing!(true) },
   { id: "note.unfollow", title: "Stop following", group: "Note", icon: "eye", keywords: "unwatch unsubscribe notify", noteMenu: true, when: (c) => !!c.note?.setFollowing && !!c.note.following, run: (c) => c.note!.setFollowing!(false) },
   { id: "note.history", title: "Version history", group: "Note", icon: "history", keywords: "revisions restore undo old", noteMenu: true, when: (c) => !!c.note, run: (c) => c.note!.history() },
+  { id: "note.listen", title: "Listen: read aloud", group: "View", icon: "listen", shortcut: "⌥L", keywords: "speak speech read aloud voice audio hear text to speech tts", when: (c) => !!c.note?.listen, run: (c) => c.note!.listen!() },
+  { id: "note.kokoro", title: "Record with Kokoro…", group: "Note", icon: "listen", keywords: "audio recording voice read aloud speech tts kokoro mp3 m4a podcast listen later", noteMenu: true, when: (c) => !!c.note?.recordKokoro, run: (c) => c.note!.recordKokoro!() },
   { id: "note.download", title: "Download .md", group: "Note", icon: "download", keywords: "export markdown file", noteMenu: true, when: (c) => !!c.note, href: (c) => c.note!.downloadHref, run: (c) => void (location.href = c.note!.downloadHref) },
   { id: "note.bookmark", title: "Bookmark", group: "Note", icon: "bookmark", keywords: "star favourite pin sidebar", noteMenu: true, when: (c) => !!c.note && !c.note.bookmarked, run: (c) => c.note!.bookmark() },
   { id: "note.unbookmark", title: "Remove bookmark", group: "Note", icon: "bookmark", keywords: "unstar favourite pin", noteMenu: true, when: (c) => !!c.note && c.note.bookmarked, run: (c) => c.note!.bookmark() },
@@ -408,13 +390,25 @@ export const COMMANDS: Command[] = [
   // ── Create, go, vault (the palette) ────────────────────────────────────────────────────
   { id: "create.note", title: "New note", group: "Create", icon: "plus", shortcut: "⌥N", keywords: "add page", when: canCreate, run: (c) => c.app!.newNote() },
   { id: "create.template", title: "New note from template", group: "Create", icon: "template", when: canCreate, run: (c) => c.app!.newFromTemplate() },
+  { id: "create.board", title: "New board", group: "Create", icon: "graph", keywords: "canvas whiteboard visual cards map heptabase scrintal mind", when: canCreate, run: (c) => c.app!.newBoard() },
+  { id: "board.write", title: "Write on the card", group: "Note", icon: "edit", keywords: "board canvas card edit type note text", when: (c) => !!c.board?.write && writable(c), run: (c) => c.board!.write!() },
+  { id: "board.fold", title: "Fold or unfold the cards", group: "Note", icon: "chevron", keywords: "board canvas card collapse title", when: (c) => !!c.board?.hasSelection && writable(c), run: (c) => c.board!.fold() },
+  { id: "board.fittext", title: "Fit the cards to their text", group: "Note", icon: "width", keywords: "board canvas card height size grow", when: (c) => !!c.board?.hasSelection && writable(c), run: (c) => c.board!.fitText() },
+  { id: "board.tonote", title: "Make this card a note…", group: "Note", icon: "file", keywords: "board canvas text card convert", when: (c) => !!c.board?.toNote && writable(c), run: (c) => c.board!.toNote!() },
+  { id: "board.snap", title: "Snap cards to the grid", group: "Note", icon: "table", keywords: "board canvas grid align guides", when: (c) => !!c.board && writable(c), run: (c) => c.board!.toggleSnap() },
   { id: "board.text", title: "Add a text card", group: "Note", icon: "text", keywords: "board canvas card write", when: (c) => !!c.board && writable(c), run: (c) => c.board!.addText() },
   { id: "board.note", title: "Add a note to the board…", group: "Note", icon: "file", keywords: "board canvas card existing", when: (c) => !!c.board && writable(c), run: (c) => c.board!.addNote() },
   { id: "board.newnote", title: "New note on the board…", group: "Note", icon: "plus", keywords: "board canvas card create", when: (c) => !!c.board && writable(c), run: (c) => c.board!.newNote() },
   { id: "board.link", title: "Add a link card…", group: "Note", icon: "globe", keywords: "board canvas card web url", when: (c) => !!c.board && writable(c), run: (c) => c.board!.addLink() },
   { id: "board.group", title: "Group on the board…", group: "Note", icon: "rows", keywords: "board canvas section frame", when: (c) => !!c.board && writable(c), run: (c) => c.board!.addGroup() },
+  { id: "board.arrange", title: "Arrange the group", group: "Note", icon: "rows", keywords: "board canvas section tidy grid layout cards", when: (c) => !!c.board?.group && writable(c), run: (c) => c.board!.group!.arrange() },
+  { id: "board.fitgroup", title: "Fit the group to its cards", group: "Note", icon: "width", keywords: "board canvas section frame size shrink", when: (c) => !!c.board?.group && writable(c), run: (c) => c.board!.group!.fit() },
+  { id: "board.namegroup", title: "Name the group…", group: "Note", icon: "tag", keywords: "board canvas section rename label title", when: (c) => !!c.board?.group && writable(c), run: (c) => c.board!.group!.rename() },
+  { id: "board.arrowstyle", title: "Arrow style…", group: "Note", icon: "branch", keywords: "board canvas edge line dashed dotted straight curved right angle both ways arrowhead", when: (c) => !!c.board?.hasArrow && writable(c), run: (c) => c.board!.arrowStyle() },
+  { id: "board.details", title: "Tags and properties on cards", group: "View", icon: "template", keywords: "board canvas card type show hide details", when: (c) => !!c.board, run: (c) => c.board!.toggleDetails() },
   { id: "board.fit", title: "Fit the board", group: "View", icon: "width", keywords: "board canvas zoom all show", when: (c) => !!c.board, run: (c) => c.board!.fit() },
   { id: "board.tidy", title: "Tidy up the board", group: "Note", icon: "columns", keywords: "board canvas arrange overlap grid snap layout", when: (c) => !!c.board && writable(c), run: (c) => c.board!.tidy() },
+  { id: "board.related", title: "Add related notes to the board", group: "Note", icon: "link", keywords: "board canvas graph links backlinks relationships neighbours connected around expand", when: (c) => !!c.board?.related, run: (c) => c.board!.related!() },
   { id: "board.mindmap", title: "Mind map from the selected card", group: "Note", icon: "branch", keywords: "board canvas layout tree arrange", when: (c) => !!c.board?.hasSelection && writable(c), run: (c) => c.board!.mindMap() },
   { id: "board.remove", title: "Remove from the board", group: "Note", icon: "trash", keywords: "board canvas delete card arrow", when: (c) => !!c.board && (c.board.hasSelection || c.board.hasArrow) && writable(c), run: (c) => c.board!.remove() },
   { id: "board.front", title: "Bring to front", group: "Note", icon: "arrow-up", keywords: "board canvas order raise top", when: (c) => !!c.board?.hasSelection && writable(c), run: (c) => c.board!.front() },
@@ -447,20 +441,19 @@ export const COMMANDS: Command[] = [
   { id: "journal.import", title: "Import from Day One or Journey", group: "Collection", icon: "upload", keywords: "journal diary dayone day one journey export json zip import", when: (c) => !!c.app?.canWrite, run: (c) => c.app!.importDayOne() },
   { id: "go.review", title: "Review saved articles", group: "Go", icon: "history", keywords: "review remember spaced repetition quiz articles weblinks read later recall", when: (c) => !!c.app?.review, run: (c) => c.app!.review!() },
   { id: "go.journal", title: "Journal", group: "Go", icon: "book", keywords: "diary entries on this day day one", when: (c) => !!c.app, run: (c) => c.app!.journal() },
+  { id: "go.book", title: "Book: chapters and their facts", group: "Go", icon: "book", keywords: "book chapters manuscript facts summary characters threads plot novel fill in index", when: (c) => !!c.app?.book, run: (c) => c.app!.book!() },
+  { id: "go.book-cast", title: "Book: who relates to whom, as a board", group: "Go", icon: "shapes", keywords: "book board characters relationships cast concept map draw redraw picture diagram", when: (c) => !!c.app?.bookBoard, run: (c) => c.app!.bookBoard!("cast") },
+  { id: "go.book-threads", title: "Book: threads through the chapters, as a board", group: "Go", icon: "shapes", keywords: "book board plot threads lines of argument structure timeline draw redraw picture diagram", when: (c) => !!c.app?.bookBoard, run: (c) => c.app!.bookBoard!("threads") },
+  { id: "book.draft", title: "Book: draft from here", group: "Note", icon: "sparkle", keywords: "book write continue chapter draft assistant ai next passage prose", when: (c) => !!c.app?.bookAsk, run: (c) => c.app!.bookAsk!("draft") },
+  { id: "book.critique", title: "Book: critique this chapter", group: "Note", icon: "sparkle", keywords: "book chapter critique edit editor feedback review assistant ai", when: (c) => !!c.app?.bookAsk, run: (c) => c.app!.bookAsk!("critique") },
+  { id: "book.check", title: "Book: check continuity", group: "Note", icon: "sparkle", keywords: "book continuity consistency contradiction check plot hole terms claims assistant ai", when: (c) => !!c.app?.bookAsk, run: (c) => c.app!.bookAsk!("check") },
+  { id: "go.check", title: "Check this collection", group: "Go", icon: "flag", keywords: "knowledge check report stale verified unverified changed deprecated contradicts description okf ai-xf trust audit health", when: (c) => !!c.app?.check, run: (c) => c.app!.check!() },
   { id: "go.tasks", title: "Tasks", group: "Go", icon: "check", keywords: "todo to-do checklist due open done", when: (c) => !!c.app, run: (c) => c.app!.tasks() },
-  { id: "map.list", title: "Relationships here", group: "View", icon: "list", keywords: "map lines list sentences screen reader arrows", when: (c) => !!c.map, run: (c) => c.map!.listRelationships() },
-  { id: "map.relate", title: "Relate to…", group: "Note", icon: "link", keywords: "map connect relationship line part of depends references", when: (c) => !!c.map?.selected, run: (c) => c.map!.relateTo() },
-  { id: "map.tidyhere", title: "Tidy from here", group: "View", icon: "rows", keywords: "map mind map layout around this note floe elk", when: (c) => !!c.map?.selected, run: (c) => c.map!.tidyHere() },
-  { id: "map.openbox", title: "Open as map", group: "View", icon: "rows", keywords: "map box board zoom into on its own", when: (c) => !!c.map?.openAsMap, run: (c) => c.map!.openAsMap!() },
-  { id: "note.openmap", title: "Open as map", group: "Note", icon: "rows", keywords: "map box board areas", noteMenu: true, when: (c) => !!c.note?.openAsMap, run: (c) => c.note!.openAsMap!() },
-  { id: "go.map", title: "The map", group: "Go", icon: "rows", keywords: "areas boxes places relationships canvas board overview heptabase", when: (c) => !!c.app?.map, run: (c) => c.app!.map!() },
-  { id: "go.graph", title: "Graph view", group: "Go", icon: "graph", keywords: "map links network", when: (c) => !!c.app, run: (c) => c.app!.graph() },
-  { id: "go.graph.here", title: "This note in the graph", group: "Go", icon: "graph", keywords: "map links network local neighbourhood around", when: (c) => !!c.app?.graphHere, run: (c) => c.app!.graphHere!() },
+  { id: "note.openboard", title: "Open as board", group: "Note", icon: "graph", keywords: "board box canvas map areas parts hub what is part of this", noteMenu: true, when: (c) => !!c.note?.openAsBoard, run: (c) => c.note!.openAsBoard!() },
+  { id: "note.relatedboard", title: "Related notes as a board", group: "Note", icon: "graph", keywords: "graph links backlinks relationships neighbours connected network map around board canvas", noteMenu: true, when: (c) => !!c.note?.relatedBoard, run: (c) => c.note!.relatedBoard!() },
   { id: "go.home", title: "Collection home", group: "Go", icon: "vault", keywords: "vault start recent", when: (c) => !!c.app, run: (c) => c.app!.home() },
   { id: "view.files", title: "Show or hide the file panel", group: "View", icon: "panel-left", shortcut: "⌘\\", keywords: "sidebar files tree left folders focus", when: (c) => !!c.app, run: (c) => c.app!.toggleLeft() },
-  { id: "ai.web.on", title: "Let the AI use the web", group: "View", icon: "globe", keywords: "assistant internet search browse online brave", when: () => !!panel.conv?.assistant.web && !panel.conv.web, run: () => panel.conv!.setWeb(true) },
-  { id: "ai.web.off", title: "Stop the AI using the web", group: "View", icon: "globe", keywords: "assistant internet search offline", when: () => !!panel.conv?.web, run: () => panel.conv!.setWeb(false) },
-  { id: "view.ai", title: "Ask AI in the side panel", group: "View", icon: "sparkle", shortcut: "⌘J", keywords: "assistant chat claude librarian organise", when: (c) => !!c.app, run: (c) => c.app!.askAi() },
+  { id: "view.ai", title: "Ask your agent in the side panel", group: "View", icon: "sparkle", shortcut: "⌘J", keywords: "ai assistant agent chat claude acp librarian organise", when: (c) => !!c.app, run: (c) => c.app!.askAi() },
   { id: "view.focus", title: "Focus mode", group: "View", icon: "book", keywords: "zen distraction free writing typewriter hide everything", when: (c) => !!c.note && !focusModeOn(), run: () => setFocusMode(true) },
   { id: "view.unfocus", title: "Leave focus mode", group: "View", icon: "x", keywords: "zen distraction exit", when: (c) => !!c.note && focusModeOn(), run: () => setFocusMode(false) },
   { id: "view.fullwidth", title: "Full-width editor", group: "View", icon: "width", keywords: "wide wider page width fill window stretch layout", when: (c) => !!c.app && !fullWidthOn(), run: () => setFullWidth(true) },
@@ -481,7 +474,7 @@ export const COMMANDS: Command[] = [
   { id: "settings.vault", title: "Collection settings", group: "Settings", icon: "vault", keywords: "vault this collection members share invite people role rename export leave delete", when: (c) => !!c.app, run: () => openSettings("vault") },
   { id: "settings.folder", title: "Keep in a folder on this Mac", group: "Settings", icon: "folder", keywords: "folder mac disk files markdown obsidian sync local laptop export setup kept", when: (c) => !!c.app?.folders, run: () => openSettings("vault") },
   { id: "settings.site", title: "Publish as a website", group: "Settings", icon: "globe", keywords: "web site publish public page share link unlisted take down unpublish", when: (c) => !!c.app, run: () => openSettings("site") },
-  { id: "settings.assistants", title: "AI assistants", group: "Settings", icon: "sparkle", keywords: "bring your own ai key model provider daily limit", when: (c) => !!c.app, run: () => openSettings("assistants") },
+  { id: "settings.assistants", title: "Agents on this Mac", group: "Settings", icon: "sparkle", keywords: "ai agent assistant claude acp helper pair", when: (c) => !!c.app, run: () => openSettings("assistants") },
   { id: "floe.bring", title: "Bring in a landscape from Floe…", group: "Collection", icon: "download", keywords: "floe architecture landscape c4 systems import model", when: (c) => canCreate(c) && floeConnected(), run: (c) => void bringInLandscape(c.app!.vaultId, (p) => void c.app!.openNote(p)) },
   { id: "settings.connections", title: "Connections", group: "Settings", icon: "link", keywords: "github token claude mcp code agent iphone share shortcut capture", when: (c) => !!c.app, run: () => openSettings("connections") },
   { id: "help.open", title: "Help", group: "Help", icon: "help", keywords: "guide manual how to docs documentation explain learn ?", when: (c) => !!c.app, run: () => openHelp() },
@@ -497,13 +490,14 @@ export const COMMANDS: Command[] = [
 export const SEP = "-";
 export type NoteMenuSpec = string | { group: string; icon: string; items: string[] };
 export const NOTE_MENU: NoteMenuSpec[] = [
-  "note.source", "note.live", "view.focus", "view.unfocus",
+  "note.listen", "note.source", "note.live", "view.focus", "view.unfocus",
   SEP,
   "note.bookmark", "note.unbookmark", "note.comment", "note.follow", "note.unfollow", "note.history",
   SEP,
   { group: "Add", icon: "plus", items: ["note.summarise", "insert.property", "insert.relationship", "insert.picture", "insert.template", "note.icon", "note.cover", "journal.new"] },
-  { group: "Share & export", icon: "send", items: ["note.share", "note.medium", "note.longview", "note.download", SEP, "note.copylink", "note.copyid"] },
-  { group: "Organise", icon: "folder", items: ["note.rename", "note.place", "note.move", "note.copyvault", "note.movevault", "note.openmap"] },
+  { group: "Knowledge", icon: "sparkle", items: ["note.fill-fields", "note.suggest-links", SEP, "note.verify", "note.check-sources", "note.unverify"] },
+  { group: "Share & export", icon: "send", items: ["note.share", "note.medium", "note.longview", "note.download", "note.kokoro", SEP, "note.copylink", "note.copyid"] },
+  { group: "Organise", icon: "folder", items: ["note.rename", "note.place", "note.move", "note.copyvault", "note.movevault", "note.openboard", "note.relatedboard"] },
   { group: "Floe", icon: "shapes", items: ["note.floe-update", "note.floe-diagrams", "note.floe-open"] },
   SEP,
   "note.trash",

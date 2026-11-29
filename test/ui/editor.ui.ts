@@ -17,13 +17,13 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 process.env.TZ = "Europe/London";
 import postgres from "postgres";
 import puppeteer, { type Browser, type ElementHandle, type KeyInput, type Page } from "puppeteer-core";
-import { startFakeAi } from "../fakeAi";
 import { startFakeGitHub, TOKEN } from "../fakeGitHub";
 import { LONGVIEW_READ, LONGVIEW_WRITE, startFakeLongview, startFakeRecall, startFakeService } from "../fakeMcp";
 import { CHROME_ARGS, chromePath } from "./chrome";
 import { MOD } from "./keys";
+import { serve as serveAgentHelper } from "../../agent-helper/do-notes-agent";
 import { codeAt, fromBase32 } from "../../src/totp";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -41,6 +41,8 @@ let browser: Browser;
 let cookie = "";
 let vaultId = 0;
 const errors: string[] = [];
+/** Every request a page had refused (status 400 and up), printed when there are page errors. */
+const refused: string[] = [];
 /** While the offline test has the server stopped, failed requests are expected, not bugs. */
 let serverDown = false;
 
@@ -70,17 +72,44 @@ async function freshBrowser() {
   opened = 0;
 }
 
+/** The browser whose pages already carry the session cookie. */
+let signedIn: Browser | null = null;
 async function open(url: string, phone = false): Promise<Page> {
+  // Headless Chrome dies now and then in a long run (seen 2026-11-25, in the middle of a boards
+  // test): start another, so one test fails for it and not every test after it in its group.
+  if (!browser.connected) {
+    browser = await launch();
+    opened = 0;
+  }
   opened++;
   const page = await browser.newPage();
   await page.emulateTimezone("Europe/London"); // the server's TIME_ZONE and the tests' clock (headless Chrome may run on UTC)
   page.setDefaultTimeout(10000); // fail with a message well inside the 30 s test timeout
   await page.setViewport(phone ? { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { width: 1200, height: 850 });
   page.on("pageerror", (e) => errors.push(e instanceof Error ? e.message : String(e)));
-  page.on("console", (m) => m.type() === "error" && !serverDown && errors.push(m.text()));
+  // What each refused request was told, to explain a page error after the event.
+  page.on("response", (r) => {
+    if (r.status() < 400 || serverDown) return;
+    const sent = r.request().headers();
+    const line = `${r.status()} ${r.request().method()} ${r.url()} (page ${page.url()}, opened as ${url}, session cookie ${sent.cookie?.includes("cp_session=") ? "sent" : "not sent"})`;
+    r.text().then(
+      (t) => refused.push(`${line}: ${t.slice(0, 200)}`),
+      () => refused.push(line),
+    );
+  });
+  // A resource that failed to load says which (the message alone doesn't).
+  // No agent helper on this Mac is an ordinary state, and the browser logs the refused socket itself.
+  const expected = (text: string) => text.includes("ws://127.0.0.1:4761/agent' failed");
+  page.on("console", (m) => m.type() === "error" && !serverDown && !expected(m.text()) && errors.push(m.text().startsWith("Failed to load resource") ? `${m.text()} ${m.location().url ?? ""} (on ${page.url()})` : m.text()));
   // The app has its own dialogs (web/ui/overlays.tsx); a browser one is a bug.
   page.on("dialog", (d) => (errors.push(`browser ${d.type()} dialog: ${d.message()}`), void d.dismiss()));
-  await page.setCookie({ name: "cp_session", value: cookie.split("=")[1]!, url: BASE });
+  // Once for each browser, not for each page: setting a cookie takes the old one away first, and
+  // a page already open (a test with two pages) that asked the server in that moment was told to
+  // sign in. That was the 401 that failed "no page errors" now and then.
+  if (signedIn !== browser) {
+    await page.setCookie({ name: "cp_session", value: cookie.split("=")[1]!, url: BASE });
+    signedIn = browser;
+  }
   if (process.env.UI_WATCHDOG) watchdog(page);
   await page.goto(`${BASE}${url}`, { waitUntil: "load" });
   await page.bringToFront(); // headless Chrome holds back input to a tab that isn't in front
@@ -188,7 +217,7 @@ beforeAll(async () => {
 
 function startServer() {
   return Bun.spawn(["bun", "src/server.ts"], {
-    env: { ...process.env, DATABASE_URL: DB, PORT: String(PORT), ALLOW_SIGNUP: "true", AIXF_IDS: "false", SETUP_TOKEN: "", EMBEDDING_PROVIDER: "hash", SECRETS_KEY: "ui-secrets-key", ALLOW_LOCAL_AI: "true", WEBLINKS_ALLOW_LOCAL: "true", GITHUB_API_URL: "http://localhost:3286", FOLDERS_ROOT: FOLDERS, FOLDERS_LABEL: "~/Commonplace", CLOUD_LINK: "true", ALLOW_LOCAL_CLOUD: "true", CONNECTIONS_ALLOW_LOCAL: "true", RECALL_MCP_URL: "http://localhost:3412/mcp/", NODE_ENV: process.env.UI_NODE_ENV ?? "production" },
+    env: { ...process.env, DATABASE_URL: DB, PORT: String(PORT), ALLOW_SIGNUP: "true", AIXF_IDS: "false", SETUP_TOKEN: "", EMBEDDING_PROVIDER: "hash", SECRETS_KEY: "ui-secrets-key", ALLOW_LOCAL_AI: "true", WEBLINKS_ALLOW_LOCAL: "true", GITHUB_API_URL: "http://localhost:3286", FOLDERS_ROOT: FOLDERS, FOLDERS_LABEL: "~/Commonplace", CLOUD_LINK: "true", AGENT_HELPER_PORT: "4761", ALLOW_LOCAL_CLOUD: "true", CONNECTIONS_ALLOW_LOCAL: "true", RECALL_MCP_URL: "http://localhost:3412/mcp/", NODE_ENV: process.env.UI_NODE_ENV ?? "production" },
     stdout: "ignore",
     stderr: "inherit",
   });
@@ -207,6 +236,7 @@ async function afterStart() {
 
 afterAll(async () => {
   if (process.env.UI_DEBUG) console.log("page errors:", errors);
+  if (errors.length) console.log("page errors:", errors, "\nrefused requests:", refused);
   await browser?.close();
   server?.kill();
   rmSync(FOLDERS, { recursive: true, force: true });
@@ -937,6 +967,8 @@ describe("folders, drag and drop, trash", () => {
     await until(async () => !(await api(`/vaults/${vaultId}/folders`)).includes("Recipes/Desserts"));
     await clickToast(p, "Undo");
     await until(async () => (await api(`/vaults/${vaultId}/folders`)).includes("Recipes/Desserts"));
+    // The server has the folder back before the file panel has drawn its row again.
+    await p.waitForFunction(() => [...document.querySelectorAll(".tree-label")].some((e) => e.textContent === "Desserts"));
     await folderAction(p, "Desserts", "Delete empty folder");
     await until(async () => !(await api(`/vaults/${vaultId}/folders`)).includes("Recipes/Desserts"));
     await p.close();
@@ -1218,6 +1250,8 @@ describe("folders, drag and drop, trash", () => {
     const p = await openNote(n.id, true);
     await p.click('button[aria-label="More"]');
     await p.waitForSelector(".menu.sheet");
+    // Measured once it has risen into place: mid-way, its moving edges round a hair under.
+    await p.waitForFunction(() => !document.querySelector(".menu.sheet")!.getAnimations().length);
     const { height } = (await (await p.$(".menu.sheet .menu-item"))!.boundingBox())!;
     expect(height).toBeGreaterThanOrEqual(44); // a finger-sized target
     await p.click(".menu-cancel");
@@ -1244,7 +1278,7 @@ describe("folders, drag and drop, trash", () => {
     await p.close();
   });
 
-  test("on a phone the drawers shrink with the keyboard, so the assistant's message box stays above it", async () => {
+  test("on a phone the drawers shrink with the keyboard, so the agent panel's message box stays above it", async () => {
     const n = await note("Drawers.md", "x");
     const p = await openNote(n.id, true);
     await p.click('button[aria-label="Side panel"]');
@@ -1426,38 +1460,11 @@ describe("commands: the / menu and ⌘K", () => {
     await p.keyboard.up(MOD);
     await p.waitForSelector(".palette li");
     const titles = await p.$$eval(".palette li .palette-title", (l) => l.map((e) => e.textContent));
-    for (const t of ["Move to Trash", "Heading 1", "Graph view", "New folder", "Collection settings"]) expect(titles).toContain(t);
-    await p.keyboard.type("graph");
+    for (const t of ["Move to Trash", "Heading 1", "Tasks", "New folder", "Collection settings", "Related notes as a board"]) expect(titles).toContain(t);
+    for (const t of ["Graph view", "This note in the graph"]) expect(titles).not.toContain(t); // the graph view has gone
+    await p.keyboard.type("tasks");
     await p.keyboard.press("Enter");
-    await until(() => p.url().endsWith(`/v/${vaultId}/graph`));
-    await p.close();
-  });
-
-  test("the graph after Capacities: the side panel's tab around the note, Show more, and the page with filters and a scope", async () => {
-    await note("Graphs/Far.md", "# Far\n");
-    await note("Graphs/Near.md", "# Near\n\nSee [[Far]].\n");
-    const n = await note("Graphs/Middle.md", "# Middle\n\nNext to [[Near]].\n");
-    const p = await openNote(n.id);
-    if (!(await p.$(".app.right-open"))) await p.click('button[aria-label="Side panel"]');
-    await p.waitForSelector(".right-tabs [role=tab]");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".right-tabs [role=tab]")].find((b) => b.textContent?.includes("Graph"))!.click());
-    await p.waitForSelector(".local-graph .graph-canvas");
-    const label = () => p.$eval(".local-graph .graph-canvas", (c) => c.getAttribute("aria-label"));
-    await until(async () => (await label()) === "Notes linked with Middle: 1");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".local-graph button")].find((b) => b.textContent === "Show more")!.click());
-    await until(async () => (await label()) === "Notes linked with Middle: 2");
-    // The page around the note, then scoped to a folder, with the filters panel.
-    await p.click('.local-graph button[aria-label="Open the full graph around this note"]');
-    await until(() => p.url().endsWith(`/graph?note=${n.id}`));
-    await p.waitForSelector(".graph-scope");
-    expect(await p.$eval(".graph-scope", (e) => e.textContent)).toContain("around Middle");
-    await p.goto(`${BASE}/v/${vaultId}/graph?folder=Graphs`);
-    await until(async () => ((await p.$eval(".graph-view .graph-canvas", (c) => c.getAttribute("aria-label")).catch(() => "")) ?? "").startsWith("Graph of Graphs/: 3 notes and 2 links"));
-    await p.click(".graph-bar button[aria-expanded]");
-    await p.waitForSelector(".graph-filters");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLInputElement>(".graph-filters label")].find((l) => l.textContent?.includes("Notes with no links"))!.querySelector("input")!.click());
-    expect(await p.$eval(".graph-badge", (e) => e.textContent)).toBe("1");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLInputElement>(".graph-filters label")].find((l) => l.textContent?.includes("Notes with no links"))!.querySelector("input")!.click());
+    await until(() => p.url().endsWith(`/v/${vaultId}/tasks`));
     await p.close();
   });
 
@@ -1581,15 +1588,17 @@ describe("commands: the / menu and ⌘K", () => {
     expect(await p.$eval(".consent h2", (e) => e.textContent)).toBe("Let Claude use your notes?");
     expect(await p.$eval(".consent", (e) => e.textContent)).toContain("It returns to 127.0.0.1");
     await p.click(".consent label.check input");
+    const seen = errors.length;
     await Promise.all([p.waitForNavigation(), p.click(".consent-actions .primary")]);
     const back = new URL(p.url());
     expect([back.pathname, back.searchParams.get("state"), !!back.searchParams.get("code")]).toEqual(["/oauth-test-callback", "ui", true]);
     // The code isn't exchanged here (the e2e tests do that), so nothing is listed yet; an unknown app is explained, not followed.
-    const seen = errors.length;
     await p.goto(`${BASE}/oauth/authorize?client_id=cpo_nobody&response_type=code`);
     await p.waitForSelector(".consent .error");
     expect(await p.$eval(".consent .error", (e) => e.textContent)).toContain("isn't registered");
-    errors.splice(seen, errors.length - seen, ...errors.slice(seen).filter((e) => !e.includes("status of 400"))); // the refusal, as expected
+    // Expected: the refusal (400), and the app's page at the address the code went back to
+    // (127.0.0.1, where this browser isn't signed in) asking who it is (401) if it gets that far.
+    errors.splice(seen, errors.length - seen, ...errors.slice(seen).filter((e) => !e.includes("status of 400") && !(e.includes("status of 401") && e.includes("//127.0.0.1"))));
     await p.close();
   });
 
@@ -1663,47 +1672,6 @@ describe("commands: the / menu and ⌘K", () => {
     await until(async () => (await width(".right-panel")) === 280 && (await width(".sidebar")) === 272);
     await p.close();
   });
-
-  test("the graph's timeline: notes by their dates, a range by keyboard, Hide the rest, the address, and Play", async () => {
-    await note("Dated/Kickoff.md", "---\ndate: 2025-01-10\n---\n# Kickoff\n");
-    await note("Dated/Review.md", "---\ndate: 2025-03-20\n---\n# Review\n\nAfter [[Kickoff]].\n");
-    await note("Dated/Launch.md", "---\ncreated: 2025-06-02\n---\n# Launch\n\nAfter [[Review]].\n");
-    const p = await open(`/v/${vaultId}/graph?folder=Dated`);
-    await p.waitForSelector(".graph-view .graph-canvas");
-    const timelineButton = () => p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".graph-bar button")].find((b) => b.textContent?.includes("Timeline"))!.click());
-    await timelineButton();
-    await p.waitForSelector(".graph-timeline");
-    const words = () => p.$eval(".timeline-words", (e) => e.textContent ?? "");
-    expect(await words()).toBe("Showing 3 notes, 10 January to 2 June 2025");
-    expect(await p.$$eval(".timeline-bar", (l) => l.length)).toBe(6); // January to June, empty months too
-    // The end handle back a month (Page Down), then the start on a day (arrow): two notes, then one.
-    await p.focus(".timeline-to");
-    await p.keyboard.press("PageDown");
-    await until(async () => (await words()) === "Showing 2 notes, 10 January to 2 May 2025");
-    expect(await p.$eval(".timeline-to", (e) => e.getAttribute("aria-valuetext"))).toBe("2 May 2025");
-    await p.focus(".timeline-from");
-    await p.keyboard.press("ArrowRight");
-    await until(async () => (await words()) === "Showing 1 note, 11 January to 2 May 2025");
-    expect(new URL(p.url()).searchParams.get("from")).toBe("2025-01-11");
-    expect(new URL(p.url()).searchParams.get("to")).toBe("2025-05-02");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLLabelElement>(".graph-timeline label")].find((l) => l.textContent?.includes("Hide the rest"))!.querySelector("input")!.click());
-    // The address opens the same range.
-    const q = new URL(p.url()).search;
-    const again = await open(`/v/${vaultId}/graph${q}`);
-    await again.waitForSelector(".graph-timeline");
-    expect(await again.$eval(".timeline-words", (e) => e.textContent)).toBe("Showing 1 note, 11 January to 2 May 2025");
-    await again.close();
-    // Play runs from the first month to the last, then stops.
-    await p.click('.graph-timeline button[aria-label^="Play"]');
-    await p.waitForSelector('.graph-timeline button[aria-label="Pause"]');
-    await until(async () => (await words()) === "Showing 3 notes, 10 January to 2 June 2025", 15000);
-    await p.waitForSelector('.graph-timeline button[aria-label^="Play"]');
-    // All dates, and closing the timeline takes the range out of the address.
-    await p.click('.graph-timeline button[aria-label="Close the timeline"]');
-    await p.waitForSelector(".graph-timeline", { hidden: true });
-    expect(new URL(p.url()).searchParams.get("from")).toBeNull();
-    await p.close();
-  });
 });
 
 describe("help", () => {
@@ -1716,7 +1684,7 @@ describe("help", () => {
     await p.click('.sidebar-foot [aria-label="Help"]');
     await p.waitForSelector(".help-page h1");
     expect(await heading(p)).toBe("Help");
-    expect(await p.$$eval(".help-nav > button", (b) => b.length)).toBe(25); // the topics (the tour's buttons are above them)
+    expect(await p.$$eval(".help-nav > button", (b) => b.length)).toBe(24); // the topics (the tour's buttons are above them)
     await p.waitForFunction(() => !!document.querySelector(".help-page .mermaid-diagram")?.shadowRoot?.querySelector("svg"));
     await p.evaluate(() => [...document.querySelectorAll<HTMLAnchorElement>(".help-page a.internal-link")].find((a) => a.textContent === "Links and embeds")!.click());
     await p.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "Links and embeds");
@@ -1752,6 +1720,11 @@ describe("help", () => {
     await p.evaluate(() => window.dispatchEvent(new CustomEvent("cp-help", { detail: "mac-app" })));
     await p.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "The Mac app");
     await p.evaluate(() => window.dispatchEvent(new CustomEvent("cp-help", { detail: "nothing-here" })));
+    await p.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "Help");
+    // Asked for the first page again after moving on from it inside Help: back to the first page.
+    await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".help-nav button")].find((b) => b.textContent?.includes("Keyboard shortcuts"))!.click());
+    await p.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "Keyboard shortcuts");
+    await p.evaluate(() => window.dispatchEvent(new CustomEvent("cp-help", { detail: "index" })));
     await p.waitForFunction(() => document.querySelector(".help-page h1")?.textContent === "Help");
     await p.close();
   });
@@ -2121,6 +2094,125 @@ describe("Settings (F17)", () => {
     await p.close();
   });
 
+  test("a book (F45 step 1): Settings shows what each genre adds, sets the collection up, and gives a folder's notes the Chapter type with Undo", async () => {
+    const v = (await api("/vaults", { name: "A novel" })).id;
+    const one = (await api(`/vaults/${v}/notes`, { path: "Draft/01 Leeds.md", content: "# Leeds\n\nIt began in Leeds.\n" })).id;
+    await api(`/vaults/${v}/notes`, { path: "Draft/02 York.md", content: "# York\n" });
+    const p = await open(`/v/${v}`);
+    await p.waitForSelector(".tree-row");
+    await p.click('button[aria-label="Settings"]');
+    await p.waitForSelector(".book-setup .book-adds li");
+    const said = () => p.$eval(".book-setup", (e) => e.textContent ?? "");
+    expect(await said()).toContain("The types Chapter, Character, Place and Thread.");
+    expect(await said()).toContain("The types Chapter, Concept and Argument.");
+    const press = (label: string) => p.evaluate((t) => [...document.querySelectorAll<HTMLButtonElement>(".book-setup button")].find((b) => b.textContent?.trim() === t)!.click(), label);
+    await press("Set up as a fiction book");
+    await p.waitForFunction(() => document.querySelector(".book-setup")?.textContent?.includes("This collection is a fiction book, with no chapters yet."));
+    expect(((await api(`/vaults/${v}/types`)).types as { name: string }[]).map((t) => t.name)).toEqual(["Chapter", "Character", "Place", "Thread"]);
+    expect(await said()).not.toContain("Add what's missing");
+    if (process.env.REVIEW_SHOTS) await (await p.$(".book-setup"))!.screenshot({ path: `${process.env.REVIEW_SHOTS}/book-setup.png` });
+    // The manuscript that was here: its folder's notes become chapters, after a question.
+    await p.type('.book-setup input[aria-label="The folder"]', "Draft");
+    await press("Give them the type…");
+    await p.waitForFunction(() => [...document.querySelectorAll(".modal h2")].some((h) => h.textContent === "Make 2 notes in “Draft” a Chapter?"));
+    await p.click("[data-dialog-action]");
+    await p.waitForFunction(() => document.querySelector(".book-setup")?.textContent?.includes("with 2 chapters"));
+    expect((await api(`/vaults/${v}/notes/${one}`)).content).toBe("---\ntype: Chapter\n---\n# Leeds\n\nIt began in Leeds.\n");
+    await clickToast(p, "Undo");
+    await p.waitForFunction(() => document.querySelector(".book-setup")?.textContent?.includes("with no chapters yet"));
+    expect((await api(`/vaults/${v}/notes/${one}`)).content).toBe("# Leeds\n\nIt began in Leeds.\n");
+    await p.close();
+  });
+
+  test("agents on this Mac (F46 step 1): Settings finds the helper, pairs this browser with its code, lists the agents it names, works through the Mac app's bridge, and unpairs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "do-notes-agent-ui-"));
+    const was = { home: process.env.DO_NOTES_AGENT_HOME, config: process.env.DO_NOTES_AGENT_CONFIG };
+    process.env.DO_NOTES_AGENT_HOME = dir;
+    process.env.DO_NOTES_AGENT_CONFIG = join(dir, "agent-helper.json");
+    // The one port the page's policy lets it reach (AGENT_HELPER_PORT, above).
+    let helper: ReturnType<typeof serveAgentHelper> | null = null;
+    const p = await open(`/v/${vaultId}`);
+    try {
+      await p.waitForSelector('button[aria-label="Settings"]');
+      // Nothing answers: say so, and how to install it.
+      await p.click('button[aria-label="Settings"]');
+      await p.waitForSelector(".settings-nav");
+      await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".settings-nav button")].find((b) => b.textContent?.includes("Agents"))!.click());
+      await p.waitForSelector('.agents-here[data-helper="absent"]');
+      // One line to paste, from this DO Notes; Kokoro by choice (F47).
+      const line = () => p.$eval('.agents-here [aria-label="The line to paste into Terminal"]', (e) => e.textContent);
+      expect(await line()).toBe(`curl -fsSL ${BASE}/agent-helper/install.sh | sh`);
+      await p.evaluate(() => [...document.querySelectorAll<HTMLLabelElement>(".agents-here label")].find((l) => l.textContent?.includes("Also install Kokoro"))!.querySelector("input")!.click());
+      expect(await line()).toBe(`curl -fsSL ${BASE}/agent-helper/install.sh | sh -s -- --kokoro`);
+      // It's there: a wrong code is refused, the right one pairs.
+      helper = serveAgentHelper({ port: 4761, code: "WXYZ-2345", paired: {}, agents: [{ id: "fake", name: "Fake agent", command: process.execPath, args: [join(import.meta.dir, "..", "fakeAcpAgent.ts")] }] }, 4761);
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".agents-here button")].find((b) => b.textContent === "Look again")!.click());
+      await p.waitForSelector('.agents-here[data-helper="unpaired"]');
+      await p.type('.agents-here input[aria-label="The helper\'s pairing code"]', "nope-0000");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => [...document.querySelectorAll(".toast")].some((t) => t.textContent?.includes("That isn't this Mac's pairing code")));
+      await p.$eval('.agents-here input[aria-label="The helper\'s pairing code"]', (e) => ((e as HTMLInputElement).select(), undefined));
+      await p.keyboard.type("wxyz-2345");
+      await p.keyboard.press("Enter");
+      await p.waitForSelector('.agents-here[data-helper="paired"]');
+      expect(await p.$eval(".agents-here", (e) => e.textContent)).toContain("It names one agent: Fake agent.");
+      // Remembered by this browser; the helper holds only a hash, for this origin.
+      expect(Object.keys(JSON.parse(readFileSync(join(dir, "agent-helper.json"), "utf8")).paired)).toEqual([BASE]);
+      await p.reload();
+      await p.waitForSelector('button[aria-label="Settings"]');
+      await p.click('button[aria-label="Settings"]');
+      await p.waitForSelector(".settings-nav");
+      await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".settings-nav button")].find((b) => b.textContent?.includes("Agents"))!.click());
+      await p.waitForSelector('.agents-here[data-helper="paired"]');
+      // In the Mac app a web view won't open the socket itself, so the page asks the app, which
+      // opens it and passes each message on (ios/Mac/AgentBridge.swift). A stand-in for the app:
+      await p.evaluateOnNewDocument(() => {
+        const Native = WebSocket;
+        const socks = new Map<number, WebSocket>();
+        const w = window as unknown as { cpBridged: number; cpAgentSocket?: (id: number, kind: string, data: string) => void; webkit: unknown };
+        w.cpBridged = 0;
+        w.webkit = {
+          messageHandlers: {
+            agentHelper: {
+              postMessage(m: { op: string; id: number; url?: string; data?: string }) {
+                const tell = (kind: string, data = "") => w.cpAgentSocket?.(m.id, kind, data);
+                if (m.op === "open") {
+                  w.cpBridged++;
+                  const ws = new Native(m.url!);
+                  socks.set(m.id, ws);
+                  ws.onopen = () => tell("open");
+                  ws.onmessage = (e) => tell("message", String(e.data));
+                  ws.onerror = () => tell("error");
+                  ws.onclose = () => tell("close");
+                } else if (m.op === "send") socks.get(m.id)?.send(m.data!);
+                else socks.get(m.id)?.close();
+              },
+            },
+          },
+        };
+      });
+      await p.reload();
+      await p.waitForSelector('button[aria-label="Settings"]');
+      await p.click('button[aria-label="Settings"]');
+      await p.waitForSelector(".settings-nav");
+      await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".settings-nav button")].find((b) => b.textContent?.includes("Agents"))!.click());
+      await p.waitForSelector('.agents-here[data-helper="paired"]');
+      expect(await p.$eval(".agents-here", (e) => e.textContent)).toContain("It names one agent: Fake agent.");
+      expect(await p.evaluate(() => (window as unknown as { cpBridged: number }).cpBridged)).toBeGreaterThan(0);
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".agents-here button")].find((b) => b.textContent === "Unpair this browser")!.click());
+      await p.waitForSelector('.agents-here[data-helper="unpaired"]');
+    } finally {
+      await p.evaluate(() => localStorage.removeItem("cp:agent-token")).catch(() => {});
+      await p.close();
+      helper?.stop();
+      rmSync(dir, { recursive: true, force: true });
+      if (was.home === undefined) delete process.env.DO_NOTES_AGENT_HOME;
+      else process.env.DO_NOTES_AGENT_HOME = was.home;
+      if (was.config === undefined) delete process.env.DO_NOTES_AGENT_CONFIG;
+      else process.env.DO_NOTES_AGENT_CONFIG = was.config;
+    }
+  });
+
   test("AI assistant: an owner switches on instructions, memory, skills and whole folders; the notes are made and open from there", async () => {
     const v = (await api("/vaults", { name: "Book" })).id;
     await api(`/vaults/${v}/notes`, { path: "Book/Chapter 1.md", content: "# Chapter 1\n\nIt began in Leeds.\n" });
@@ -2271,7 +2363,7 @@ describe("Settings (F17)", () => {
     }
   });
 
-  test("Siri's links (L8 step 5): /find?q= opens the note by its title; /ask?q= sends the question to the assistant", async () => {
+  test("Siri's links (L8 step 5): /find?q= opens the note by its title; /ask?q= sends the question to the agent panel", async () => {
     const id = (await note("Siri zephyr service.md", "# Siri zephyr service\n\nDue in March.\n")).id;
     const p = await open(`/find?q=${encodeURIComponent("siri zephyr")}`);
     const panelWas = await p.evaluate(() => ({ "cp:right": localStorage.getItem("cp:right"), "cp:rightTab": localStorage.getItem("cp:rightTab") }));
@@ -2287,7 +2379,7 @@ describe("Settings (F17)", () => {
         const at = await p.evaluate(() => ({ path: location.pathname + location.search, last: localStorage.getItem("cp:vault"), signedOut: !!document.querySelector(".login-card"), app: document.querySelector(".app")?.className ?? null, shown: document.visibilityState })).catch((x) => `page didn't answer: ${x}`);
         throw new Error(`after a find with no match the page didn't go to its collection: ${JSON.stringify(at)}`, { cause: e });
       });
-      // Ask: the side panel opens on the assistant with the question.
+      // Ask: the side panel opens on the agent with the question.
       await p.goto(`${BASE}/ask?q=${encodeURIComponent("When is the zephyr due?")}`);
       await p.waitForFunction(() => /^\/v\/\d+$/.test(location.pathname));
       await p.waitForFunction(() => document.querySelector(".app")?.classList.contains("right-ai"));
@@ -2473,7 +2565,7 @@ describe("Settings (F17)", () => {
     expect((await p.evaluate(() => fetch("/api/me/reminders?days=1").then((r) => r.json()))).time).toBe("07:45");
     await p.evaluate(() => fetch("/api/me/reminders", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ time: "09:00" }) }));
     await closeAll(p);
-    for (const [words, section, shows] of [["github token", "Connections", "GitHub"], ["members", "Collection settings", "Members"], ["api key", "AI assistants", "AI assistants"]] as const) {
+    for (const [words, section, shows] of [["github token", "Connections", "GitHub"], ["members", "Collection settings", "Members"], ["acp helper", "Agents on this Mac", "Agents on this Mac"]] as const) {
       await p.keyboard.down(MOD);
       await p.keyboard.press("k");
       await p.keyboard.up(MOD);
@@ -2501,7 +2593,7 @@ describe("Settings (F17)", () => {
     await p.waitForFunction(() => !document.querySelector(".settings-pane"));
     expect(await p.$eval(".modal h2", (e) => e.textContent)).toBe("Settings");
     const rows = await p.$$eval(".settings-nav button", (b) => b.map((x) => x.querySelector(".settings-nav-text")!.firstChild!.textContent));
-    expect(rows).toEqual(["Account", "This collection", "Website", "AI assistants", "Connections", "Admin"]);
+    expect(rows).toEqual(["Account", "This collection", "Website", "Agents", "Connections", "Admin"]);
     await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find((b) => b.textContent?.startsWith("Connections"))!.click());
     await p.waitForSelector(".settings-pane");
     expect(await p.$eval(".modal h2", (e) => e.textContent)).toBe("Connections");
@@ -2526,9 +2618,15 @@ describe("share from iPhone", () => {
     await until(async () => (await paths()).includes("Inbox.md"));
     await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".capture-setup button")].find((b) => b.textContent === "Done")!.click());
     await p.waitForFunction(() => [...document.querySelectorAll(".members li")].some((li) => li.textContent?.includes("last used")));
-    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".members .danger-link")].find((b) => b.textContent === "Revoke")!.click());
+    // Its own row's Revoke (the one that has just been used), then the question it asks.
+    await p.evaluate(() => [...document.querySelectorAll(".members li")].find((li) => li.textContent?.includes("last used"))!.querySelector<HTMLButtonElement>(".danger-link")!.click());
+    await p.waitForSelector("[data-dialog-action]");
     await p.click("[data-dialog-action]");
-    await until(async () => (await share(line)).status === 401);
+    await until(async () => (await share(line)).status === 401, 10000).catch(async (e) => {
+      const tokens = ((await api("/me/tokens")) as { name: string; scope: string }[]).map((t) => `${t.name} (${t.scope})`);
+      const page = await p.evaluate(() => ({ rows: [...document.querySelectorAll(".members li")].map((li) => li.textContent?.slice(0, 80)), dialog: document.querySelector(".modal h2:last-of-type")?.textContent ?? null, toasts: [...document.querySelectorAll(".toast")].map((t) => t.textContent) })).catch((x) => `page didn't answer: ${x}`);
+      throw new Error(`the capture token still works after Revoke; tokens now: ${JSON.stringify(tokens)}; the page: ${JSON.stringify(page)}`, { cause: e });
+    });
     await p.close();
   });
 });
@@ -2569,155 +2667,28 @@ describe("connect Claude (MCP)", () => {
     expect(cmd).toContain(`${BASE}/mcp`);
     const list = () =>
       fetch(`${BASE}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
-    expect((await (await list()).json()).result.tools.length).toBe(20);
+    expect((await (await list()).json()).result.tools.length).toBe(38);
     await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".capture-setup button")].find((b) => b.textContent === "Done")!.click());
     await p.waitForFunction(() => [...document.querySelectorAll(".members li")].some((li) => li.textContent?.includes("read and write")));
+    // Its own row: an agent started by an earlier test may have left a token that also reads and writes.
+    const rows = () => p.$$eval(".members li", (l) => l.map((li) => li.textContent ?? ""));
     await p.evaluate(() =>
       [...document.querySelectorAll(".members li")]
-        .find((li) => li.textContent?.includes("read and write"))!
+        .find((li) => li.textContent?.includes("read and write") && !li.textContent.includes("Agent on this Mac"))!
         .querySelector<HTMLButtonElement>(".danger-link")!
         .click(),
     );
+    await p.waitForSelector("[data-dialog-action]");
     await p.click("[data-dialog-action]");
-    await until(async () => (await list()).status === 401);
+    await until(async () => (await list()).status === 401, 10_000).catch(async (e) => {
+      throw new Error(`the MCP token still works after Revoke: ${e}; rows now: ${JSON.stringify(await rows())}`);
+    });
     await p.close();
   });
 });
 
-describe("bring your own AI", () => {
+describe("the iPhone's formatting bar (N16)", () => {
   beforeAll(freshBrowser);
-  const fake = startFakeAi(3296);
-  afterAll(() => fake.stop());
-  const noteText = async (id: number) => (await api(`/vaults/${vaultId}/notes/${id}`)).content as string;
-  const typeAtEnd = async (p: Page, text: string) => {
-    await p.click(".cm-content");
-    await p.keyboard.down(MOD);
-    await p.keyboard.press("End");
-    await p.keyboard.up(MOD);
-    await p.keyboard.type(text);
-  };
-  const ask = async (p: Page, scope: string, text: string) => {
-    const box = await p.waitForSelector(`${scope} .ai-input textarea`);
-    await box!.click();
-    await p.keyboard.type(text);
-    await p.keyboard.press("Enter");
-  };
-  const replies = (p: Page, scope: string) => p.$$eval(`${scope} .ai-reply`, (r) => r.map((e) => e.textContent ?? "").join(" | "));
-
-  test("/boyai adds an assistant with its own key; Test checks it works", async () => {
-    const n = await note("Plan.md", "# Plan\n\n");
-    const p = await openNote(n.id);
-    await typeAtEnd(p, "/boyai");
-    await p.waitForSelector(".cm-tooltip-autocomplete");
-    await Bun.sleep(150);
-    await p.keyboard.press("Enter");
-    await p.waitForSelector(".assistant-form");
-    expect(await p.$eval(".modal h2", (e) => e.textContent)).toBe("Bring your own AI");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".assistant-form [role=radio]")].find((b) => b.textContent === "Other")!.click());
-    const fill = async (label: string, value: string) => {
-      const input = await p.evaluateHandle((l) => [...document.querySelectorAll(".assistant-form label")].find((x) => x.querySelector(".field-label")?.textContent === l)!.querySelector("input"), label);
-      await (input as any).click();
-      await (input as any).evaluate((e: HTMLInputElement) => e.select());
-      await p.keyboard.type(value);
-    };
-    expect(await p.$eval(".assistant-form input", (e) => (e as HTMLInputElement).value)).toBe("Assistant"); // the name follows the provider until you type one
-    await fill("Name", "Claude");
-    await fill("Base URL", `${fake.url}/v1`);
-    await fill("Model", "test-model");
-    await fill("API key", "fake-ui-key");
-    // An unknown model needs its price for the £1 daily limit.
-    expect(await p.$eval(".assistant-form", (e) => e.textContent)).toContain("Enter the model's price");
-    const price = async (label: string, v: string) => {
-      await p.click(`input[aria-label="${label}"]`);
-      await p.keyboard.type(v);
-    };
-    await price("Price per million input tokens, in pounds", "0.5");
-    await price("Price per million output tokens, in pounds", "2");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".assistant-form button")].find((b) => b.textContent === "Test")!.click());
-    await p.waitForSelector(".assistant-form .ok");
-    expect(await p.$eval(".assistant-form .ok", (e) => e.textContent)).toContain("It works");
-    await p.click(".assistant-form button[type=submit]");
-    await p.waitForSelector(".assistant-form", { hidden: true });
-    const mine = await api("/me/assistants");
-    expect(mine).toMatchObject([{ name: "Claude", provider: "compatible", model: "test-model", key_hint: "-key", price: { in: 0.5, out: 2 }, daily_cap: 1 }]);
-    expect(JSON.stringify(mine)).not.toContain("fake-ui-key");
-    expect(fake.seen.at(-1)!.headers.authorization).toBe("Bearer fake-ui-key");
-    await p.close();
-  });
-
-  test("@Claude opens a chat under the line; it writes into the note live; ✓ keeps it as a callout", async () => {
-    await note("Boiler.md", "# Boiler\n\nService due in March.\n");
-    const n = await note("Plan 2.md", "# Plan 2\n\n");
-    const p = await openNote(n.id);
-    await typeAtEnd(p, "@Cl");
-    await p.waitForFunction(() => [...document.querySelectorAll(".cm-completionLabel")].some((e) => e.textContent === "@Claude"));
-    await Bun.sleep(150);
-    await p.keyboard.press("Enter");
-    await p.waitForSelector(".cm-ai-inline .ai-chat");
-    expect(await content(p)).not.toContain("@Cl"); // the mention itself is not left in the note
-    fake.script.push({ text: "Looking.", calls: [{ name: "search_notes", input: { query: "boiler" } }] }, { calls: [{ name: "append_to_note", input: { note: "Plan 2", text: "- Boiler service in March ([[Boiler]])" } }] }, { text: "Added it." });
-    // The box has focus: typing goes to it, not the note.
-    await until(() => p.evaluate(() => document.activeElement?.closest(".cm-ai-inline") !== null));
-    await p.keyboard.type("Add the boiler here");
-    await p.keyboard.press("Enter");
-    await until(async () => (await content(p)).includes("Boiler service in March"), 8000);
-    await until(async () => (await replies(p, ".cm-ai-inline")).includes("Added it."));
-    expect(await p.$$eval(".cm-ai-inline .ai-tool", (t) => t.map((e) => e.textContent?.trim()))).toEqual(["Searched for “boiler”: 1 found", "Changed Plan 2.md"]);
-    expect(await p.$eval(".cm-ai-inline .ai-cost", (e) => e.textContent)).toBe("≈ under 1p");
-    expect(await p.$eval(".cm-ai-inline .ai-cost", (e) => e.getAttribute("title"))).toContain("of its £1.00 limit");
-    await p.click('.cm-ai-inline button[aria-label="Keep in the note"]');
-    await p.waitForSelector(".cm-ai-inline", { hidden: true });
-    await until(async () => (await noteText(n.id)).includes("> [!ai]- Claude,"), 8000);
-    const text = await noteText(n.id);
-    expect(text).toContain("> **Ui:** Add the boiler here");
-    expect(text).toContain("> **Claude:** Looking.");
-    await p.close();
-  });
-
-  test("⌘J opens the AI panel; a new page waits for Apply, with a diff, and Undo takes it back; Discard leaves the note", async () => {
-    const n = await note("Plan 3.md", "# Plan 3\n\n- one\n");
-    const p = await openNote(n.id);
-    await p.keyboard.down(MOD);
-    await p.keyboard.press("j");
-    await p.keyboard.up(MOD);
-    await p.waitForSelector(".right-panel .ai-panel textarea");
-    fake.script.push({ text: "Here's a page.", calls: [{ name: "create_note", input: { path: "Boiler summary", content: "# Boiler summary\n\nService in March.\n" } }] }, { text: "Done." });
-    await ask(p, ".ai-panel", "Make a boiler page");
-    await p.waitForSelector(".ai-change");
-    expect(await p.$eval(".ai-change-head", (e) => e.textContent)).toContain("Create “Boiler summary”");
-    expect(await p.$$eval(".ai-change .diff-add", (l) => l.length)).toBe(3);
-    expect(await paths()).not.toContain("Boiler summary.md");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".ai-change button")].find((b) => b.textContent === "Apply")!.click());
-    await until(async () => (await paths()).includes("Boiler summary.md"));
-    await until(async () => (await replies(p, ".ai-panel")).includes("Done."));
-    await clickToast(p, "Undo");
-    await until(async () => !(await paths()).includes("Boiler summary.md"));
-
-    fake.script.push({ calls: [{ name: "rewrite_note", input: { note: "Plan 3", content: "# Plan 3\n\n| one |\n" } }] }, { text: "Left it as it was." });
-    await ask(p, ".ai-panel", "Make it a table");
-    await p.waitForSelector(".ai-change .diff-del");
-    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".ai-change button")].find((b) => b.textContent === "Discard")!.click());
-    await until(async () => (await replies(p, ".ai-panel")).includes("Left it as it was."));
-    expect(await noteText(n.id)).toBe("# Plan 3\n\n- one\n");
-    await p.close();
-  });
-
-  test("it can drive the app: hiding the file panel through the command list", async () => {
-    const n = await note("Plan 4.md", "# Plan 4\n");
-    const p = await openNote(n.id);
-    // The panel remembers it was left open on the AI tab.
-    await p.waitForSelector(".ai-panel textarea");
-    const tools = () => fake.seen.at(-1)!.body.tools.map((t: any) => t.function.name);
-    fake.script.push({ calls: [{ name: "run_app_command", input: { command: "view.files" } }] }, { text: "Hidden." });
-    await ask(p, ".ai-panel", "Hide the file panel");
-    await until(() => p.$eval(".sidebar", (e) => getComputedStyle(e).visibility === "hidden"));
-    await until(async () => (await replies(p, ".ai-panel")).includes("Hidden."));
-    expect(tools()).toContain("run_app_command");
-    expect(fake.seen.at(-1)!.body.messages.at(-1)).toMatchObject({ role: "tool", content: "Ran “Show or hide the file panel”" });
-    await p.evaluate(() => (localStorage.setItem("cp:left", "1"), localStorage.setItem("cp:right", "1"), localStorage.setItem("cp:rightTab", "links")));
-    await p.close();
-  });
-
   test("on the iPhone the formatting bar is one row, and keeps no room for the home indicator while the keyboard is up (N16)", async () => {
     const n = await note("Phone bar.md", "# Phone bar\n");
     const p = await openNote(n.id, true);
@@ -2730,34 +2701,133 @@ describe("bring your own AI", () => {
     expect(bar.h).toBeLessThan(bar.b * 1.5);
     await p.close();
   });
+});
 
-  test("on the iPhone, @Claude opens a bottom sheet over the formatting bar", async () => {
-    const n = await note("Phone plan.md", "# Phone plan\n\n");
-    const p = await openNote(n.id, true);
-    await p.tap(".cm-content");
-    await p.keyboard.down(MOD);
-    await p.keyboard.press("End");
-    await p.keyboard.up(MOD);
-    await p.keyboard.type("@Cl");
-    await p.waitForFunction(() => [...document.querySelectorAll(".cm-completionLabel")].some((e) => e.textContent === "@Claude"));
-    await Bun.sleep(150);
-    await p.keyboard.press("Enter");
-    await p.waitForSelector(".ai-sheet .ai-chat");
-    expect(await p.$(".cm-ai-inline")).toBeNull();
-    const sheet = (await (await p.$(".ai-sheet"))!.boundingBox())!;
-    expect(sheet.y + sheet.height).toBeGreaterThan(800); // at the bottom of the 844 pt screen
-    await p.click('.ai-sheet button[aria-label="Discard"]');
-    await p.waitForSelector(".ai-sheet", { hidden: true });
+describe("the Book page (F45)", () => {
+  beforeAll(freshBrowser);
+  test("the Book page (F45 step 2): chapters in order with their state; Fill in hands the agent a request; recorded facts show; a name with no note gets one", async () => {
+    const v = (await api("/vaults", { name: "A saga" })).id;
+    await api(`/vaults/${v}/book`, { genre: "fiction" }, "PUT");
+    const mk = (path: string, content: string) => api(`/vaults/${v}/notes`, { path, content });
+    await mk("Characters/Tam.md", "---\ntype: Character\n---\n# Tam\n\nA pilot.\n");
+    const one = (await mk("Book 1/01 Wake.md", "---\ntype: Chapter\n---\n# Wake\n\nTam wakes on the Brace.\n")).id;
+    await mk("Book 1/02 Drift.md", "---\ntype: Chapter\n---\n# Drift\n\nTam drifts.\n");
+    const p = await open(`/v/${v}`);
+    await p.waitForSelector(".tree-row");
+    // The file panel has Book in a collection that is one.
+    await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".type-row")].find((b) => b.textContent?.trim() === "Book")!.click());
+    await p.waitForSelector(".book-chapters li");
+    const rows = () => p.$$eval(".book-chapters li", (els) => els.map((e) => [e.querySelector(".link")!.textContent, e.getAttribute("data-state"), e.querySelector(".book-summary")?.textContent ?? ""]));
+    expect(await rows()).toEqual([["01 Wake", "none", ""], ["02 Drift", "none", ""]]);
+    // Fill in is a request to the agent in the side panel; with none paired it waits there.
+    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".book-run button")].find((b) => b.textContent?.includes("Fill in all 2 chapters"))!.click());
+    await p.waitForSelector(".ai-panel .agent-request .agent-request-text");
+    expect(await p.$eval(".agent-request-text", (e) => e.textContent)).toContain("Fill in the facts of this book's chapters.");
+    // An agent (here, its tool called by hand) records the facts; the page shows them.
+    const agent = (await api(`/vaults/${v}/agent-token`, {})) as { token: string };
+    const record = async (note: string, facts: unknown) => {
+      const r = await fetch(`${BASE}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${agent.token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "set_chapter_facts", arguments: { note, facts } } }),
+      });
+      expect(JSON.stringify(await r.json())).not.toContain('"isError":true');
+    };
+    try {
+      await record("Book 1/01 Wake.md", { description: "Tam wakes on the Brace.", pov: "Tam", where: ["The Brace"], characters: ["Tam"], threads: [] });
+      await record("Book 1/02 Drift.md", { description: "Tam drifts.", pov: "Tam", characters: ["Tam"] });
+    } finally {
+      for (const t of (await api("/me/tokens")) as { id: number; name: string }[]) if (t.name === "Agent on this Mac") await api(`/me/tokens/${t.id}`, undefined, "DELETE");
+    }
+    await p.waitForFunction(() => document.querySelectorAll('.book-chapters li[data-state="current"]').length === 2, { timeout: 15000 });
+    expect(await rows()).toEqual([["01 Wake", "current", "Tam wakes on the Brace."], ["02 Drift", "current", "Tam drifts."]]);
+    expect(await p.$eval(".book-chapters li .book-facts", (e) => e.textContent)).toBe("povTamwhereThe BracecharactersTam");
+    expect((await api(`/vaults/${v}/notes/${one}`)).frontmatter).toMatchObject({ description: "Tam wakes on the Brace.", pov: "[[Tam]]", where: ["[[The Brace]]"], characters: ["[[Tam]]"] });
+    await p.waitForFunction(() => document.querySelector(".book-run")?.textContent?.includes("Every chapter's facts are up to date"));
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/book-page.png` });
+    // The Brace has no note yet: make it, as a Place.
+    expect(await p.$eval(".book-missing", (e) => e.textContent)).toContain("Place: The Brace");
+    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".book-missing button")].find((b) => b.textContent === "Make its note")!.click());
+    await p.waitForFunction(() => !document.querySelector(".book-missing"));
+    expect(((await api(`/vaults/${v}/notes`)) as { path: string }[]).map((n) => n.path)).toContain("Places/The Brace.md");
+    // Step 4: the book's first board is drawn from those facts, and opens.
+    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".book-board")].find((b) => b.textContent?.includes("Character relationships"))!.click());
+    await p.waitForSelector(".board-body-wrap[data-synced] .react-flow__node");
+    expect(await p.$$eval(".react-flow__node", (n) => n.length)).toBe(1); // Tam
+    expect(((await api(`/vaults/${v}/notes`)) as { path: string }[]).map((n) => n.path)).toContain("Book/Character relationships.canvas");
+    await p.evaluate(() => localStorage.setItem("cp:rightTab", "links")); // as the tests after expect
     await p.close();
   });
 
-  test("Reflect on this week (F24): ⌘K hands the assistant the week's journal and a request, in the side panel", async () => {
+  test("book commands (F45 step 5): ⌘K hands the agent panel a request to critique the open chapter with the pack's skill, starting from the book", async () => {
+    const v = (await api("/vaults", { name: "A critique" })).id;
+    await api(`/vaults/${v}/book`, { genre: "fiction" }, "PUT");
+    const one = (await api(`/vaults/${v}/notes`, { path: "Book 1/01 Wake.md", content: "---\ntype: Chapter\ndescription: Tam wakes.\n---\n# Wake\n\nTam wakes on the Brace.\n" })).id;
+    const p = await open(`/v/${v}/n/${one}`);
+    const panelWas = await p.evaluate(() => ({ "cp:right": localStorage.getItem("cp:right"), "cp:rightTab": localStorage.getItem("cp:rightTab") }));
+    try {
+      await p.waitForSelector(".note-body[data-synced]");
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("k");
+      await p.keyboard.up(MOD);
+      await p.waitForSelector(".palette input");
+      await p.keyboard.type("Book: critique this chapter");
+      await p.waitForFunction(() => document.querySelector(".palette li.on .palette-title")?.textContent === "Book: critique this chapter");
+      await p.keyboard.press("Enter");
+      await p.waitForSelector(".ai-panel .agent-request .agent-request-text", { timeout: 15000 });
+      const sent = await p.$eval(".agent-request-text", (e) => e.textContent ?? "");
+      expect(sent).toContain("Use the “Critique a chapter” skill on “01 Wake”.");
+    } finally {
+      await p.evaluate((was) => Object.entries(was).forEach(([k, val]) => (val === null ? localStorage.removeItem(k) : localStorage.setItem(k, val))), panelWas).catch(() => {});
+      await p.close();
+    }
+  });
+});
+
+describe("the agent in the side panel (F46)", () => {
+  beforeAll(freshBrowser);
+  test("no agent on this Mac (F46): the panel says so; a button's request waits there, to copy or dismiss; Settings is a button away", async () => {
+    const n = await note("No agent.md", "# No agent\n\nA claim.\n");
+    const p = await openNote(n.id);
+    const panelWas = await p.evaluate(() => ({ "cp:right": localStorage.getItem("cp:right"), "cp:rightTab": localStorage.getItem("cp:rightTab") }));
+    try {
+      await p.waitForSelector(".note-body[data-synced]");
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("j");
+      await p.keyboard.up(MOD);
+      await p.waitForSelector('.right-panel .ai-panel.ai-empty[data-helper="absent"]');
+      expect(await p.$eval(".ai-panel", (e) => e.textContent)).toContain("No agent on this Mac yet.");
+      expect(await p.$$eval(".ai-panel button", (b) => b.map((x) => x.textContent))).toEqual(["Agents on this Mac…", "Look again"]);
+      expect(await p.$(".agent-request")).toBeNull();
+      // A button's job: its request is shown, not sent anywhere.
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("k");
+      await p.keyboard.up(MOD);
+      await p.waitForSelector(".palette input");
+      await p.keyboard.type("Fill in knowledge fields");
+      await p.waitForFunction(() => document.querySelector(".palette li.on .palette-title")?.textContent?.startsWith("Fill in knowledge fields"));
+      await p.keyboard.press("Enter");
+      await p.waitForSelector(".ai-panel .agent-request .agent-request-text");
+      expect(await p.$eval(".agent-request-text", (e) => e.textContent)).toMatch(/^Fill in the knowledge fields of “No agent”\..*set_knowledge_fields/);
+      expect(await p.$$eval(".agent-request button", (b) => b.map((x) => x.textContent))).toEqual(["Dismiss", "Copy the request"]);
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".agent-request button")].find((x) => x.textContent === "Dismiss")!.click());
+      await p.waitForSelector(".agent-request", { hidden: true });
+      expect(await p.$eval(".ai-panel", (e) => e.textContent)).toContain("No agent on this Mac yet.");
+      // The way on: Settings → Agents.
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".ai-panel button")].find((x) => x.textContent === "Agents on this Mac…")!.click());
+      await p.waitForSelector('.modal .agents-here[data-helper="absent"]');
+    } finally {
+      await p.evaluate((was) => Object.entries(was).forEach(([k, val]) => (val === null ? localStorage.removeItem(k) : localStorage.setItem(k, val))), panelWas).catch(() => {});
+      await p.close();
+    }
+  });
+
+  test("Reflect on this week (F24): ⌘K hands the week's journal to the agent panel as a request", async () => {
     const rv = (await api("/vaults", { name: "Reflect UI" })).id;
     await api("/me/home", { vaultId: rv }, "PUT");
     const day = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     await api("/journal", { text: "Fixed the fence; felt good.", vaultId: rv, day: day(new Date(Date.now() - 2 * 86_400_000)), time: "18:00" });
     await api("/journal", { text: "Long month, glad it's over.", vaultId: rv, day: day(new Date(Date.now() - 20 * 86_400_000)), time: "09:00" });
-    fake.script.push({ text: "A steady, practical week." });
     const p = await open(`/v/${rv}`);
     await p.waitForSelector(".vault-home, .tree-row, main");
     await p.keyboard.down(MOD);
@@ -2767,8 +2837,9 @@ describe("bring your own AI", () => {
     await p.keyboard.type("Reflect on this week");
     await Bun.sleep(150);
     await p.keyboard.press("Enter");
-    await p.waitForFunction(() => document.querySelector(".ai-panel .ai-reply")?.textContent?.includes("A steady, practical week."));
-    const sent = JSON.stringify(fake.seen.at(-1)!.body);
+    // No agent is paired in this browser: the request waits in the panel, to copy.
+    await p.waitForSelector(".ai-panel .agent-request .agent-request-text");
+    const sent = await p.$eval(".agent-request-text", (e) => e.textContent ?? "");
     expect(sent).toContain("Reflect on my journal for the past week");
     expect(sent).toContain("Fixed the fence; felt good.");
     expect(sent).not.toContain("Long month"); // older than the week
@@ -2777,45 +2848,302 @@ describe("bring your own AI", () => {
     await p.close();
   });
 
-  test("Apple Intelligence: the app's model answers on the device, streaming; in a browser it says to open the app", async () => {
-    const apple = await api("/me/assistants", { name: "Apple", provider: "apple", apiKey: "" });
-    const n = await note("Apple plan.md", "# Apple plan\n\n");
+  test("an agent on this Mac in the panel (F46 step 2): started by itself, it replies, thinks, uses tools, asks first, plans, offers its menus and commands, stops, and is kept as a note", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "do-notes-agent-panel-"));
+    const was = { home: process.env.DO_NOTES_AGENT_HOME, config: process.env.DO_NOTES_AGENT_CONFIG };
+    process.env.DO_NOTES_AGENT_HOME = dir;
+    process.env.DO_NOTES_AGENT_CONFIG = join(dir, "agent-helper.json");
+    const script = join(dir, "script.json");
+    const seenFile = join(dir, "seen.jsonl");
+    writeFileSync(
+      script,
+      JSON.stringify([
+        [{ think: "They want a greeting." }, { plan: ["Say hello", "Tidy up"] }, { tool: "Search notes for boiler", kind: "search" }, { say: "Hello from **the agent**." }],
+        [{ tool: "Change the note Boiler", kind: "edit", ask: true }, { say: "Done." }],
+        [{ tool: "Delete everything", kind: "delete", ask: true }, { say: "Left alone." }],
+        [{ say: "Working…" }, { wait: 20000 }, { say: "never said" }],
+        [{ stop: "refusal" }],
+        [{ exit: 2 }],
+      ]),
+    );
+    const helper = serveAgentHelper({ port: 4761, code: "WXYZ-2345", paired: {}, agents: [{ id: "fake", name: "Fake agent", command: process.execPath, args: [join(import.meta.dir, "..", "fakeAcpAgent.ts")], env: { FAKE_ACP_SCRIPT: script, FAKE_ACP_SEEN: seenFile } }] }, 4761);
+    const n = await note("Agent plan.md", "# Agent plan\n\n");
     const p = await openNote(n.id);
-    // In a browser: no app, so it says where it runs.
+    const panelWas = await p.evaluate(() => ({ "cp:right": localStorage.getItem("cp:right"), "cp:rightTab": localStorage.getItem("cp:rightTab"), "cp:ai": localStorage.getItem("cp:ai") }));
+    const items = () => p.$$eval(".agent-chat .ai-messages > *", (els) => els.map((e) => `${e.className.split(" ").find((c) => /^(ai-you|ai-reply|agent-thought|agent-tool|agent-plan|ai-error|ai-notice|ai-pending|ai-thinking|ai-hint)$/.test(c)) ?? e.tagName}: ${(e.textContent ?? "").trim()}`));
+    const say = async (text: string) => {
+      await p.waitForSelector('.agent-chat[data-status="ready"]');
+      await p.type(".agent-chat textarea", text);
+      await p.keyboard.press("Enter");
+    };
+    try {
+      // Paired, as Settings does it, then the panel starts the one agent by itself.
+      await p.evaluate(
+        () =>
+          new Promise<void>((res, rej) => {
+            const ws = new WebSocket("ws://127.0.0.1:4761/agent");
+            ws.onopen = () => ws.send(JSON.stringify({ t: "pair", code: "WXYZ-2345" }));
+            ws.onmessage = (e) => {
+              const m = JSON.parse(String(e.data));
+              if (m.t === "paired") (localStorage.setItem("cp:agent-token", m.token), ws.close(), res());
+              else if (m.t === "error") rej(new Error(m.message));
+            };
+          }),
+      );
+      await p.reload();
+      await p.waitForSelector(".note-body[data-synced]");
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("j");
+      await p.keyboard.up(MOD);
+      await p.waitForSelector('.right-panel .ai-panel .agent-chat[data-status="ready"]');
+      // One agent: its name, not a picker.
+      expect(await p.$eval(".ai-picker-one", (e) => e.textContent)).toContain("Fake agent");
+      expect(await p.$(".ai-picker")).toBeNull();
+      expect(await p.$eval(".agent-chat .ai-hint", (e) => e.textContent)).toContain("Fake agent is running on this Mac");
+
+      // A reply in pieces, its thinking folded away, its plan, and a tool as a quiet line.
+      await say("Say hello");
+      await p.waitForFunction(() => document.querySelector(".agent-chat .ai-reply")?.textContent?.trim() === "Hello from the agent.");
+      await p.waitForSelector('.agent-chat[data-status="ready"]');
+      expect(await items()).toEqual(["ai-you: Say hello", "agent-thought: ThinkingThey want a greeting.", "agent-plan: Say helloTidy up", "agent-tool: Search notes for boiler", "ai-reply: Hello from the agent."]);
+      expect(await p.$eval(".agent-chat .ai-reply strong", (e) => e.textContent)).toBe("the agent");
+      // Its own menu, and its commands after "/".
+      expect(await p.$eval('.agent-options select[aria-label="Model"]', (e) => (e as HTMLSelectElement).value)).toBe("small");
+      await p.select('.agent-options select[aria-label="Model"]', "large");
+      const sawModel = () => readFileSync(seenFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).some((x) => x.method === "session/set_config_option" && x.params.configId === "model" && x.params.value === "large");
+      await until(sawModel).catch((e) => {
+        throw new Error(`the agent wasn't asked for the large model; it saw ${readFileSync(seenFile, "utf8").slice(-600)}; the panel says ${JSON.stringify(errors.slice(-3))}`, { cause: e });
+      });
+      await p.waitForFunction(() => (document.querySelector('.agent-options select[aria-label="Model"]') as HTMLSelectElement | null)?.value === "large");
+      await p.type(".agent-chat textarea", "/pl");
+      expect(await p.$$eval(".agent-commands li", (els) => els.map((e) => e.textContent))).toEqual(["/plan Make a plan first"]);
+      await p.click(".agent-commands button");
+      expect(await p.$eval(".agent-chat textarea", (e) => (e as HTMLTextAreaElement).value)).toBe("/plan ");
+      await p.$eval(".agent-chat textarea", (e) => ((e as HTMLTextAreaElement).select(), undefined));
+      await p.keyboard.press("Backspace");
+
+      // It asks before a change: allowed, the tool runs; refused, it fails and the turn goes on.
+      await say("Change it");
+      await p.waitForSelector(".agent-ask");
+      expect(await p.$eval(".agent-ask", (e) => e.textContent)).toContain("Change the note Boiler");
+      expect(await p.$$eval(".agent-ask button", (b) => b.map((x) => x.textContent))).toEqual(["Reject", "Always allow", "Allow"]);
+      await p.click('.agent-ask button[data-kind="allow_once"]');
+      await p.waitForFunction(() => [...document.querySelectorAll(".agent-chat .ai-reply")].some((e) => e.textContent?.trim() === "Done."));
+      expect(await p.$$eval(".agent-tool", (els) => els.map((e) => [e.textContent?.trim(), e.getAttribute("data-status")]).at(-1))).toEqual(["Change the note Boiler", "completed"]);
+      await say("Delete it all");
+      await p.waitForSelector(".agent-ask");
+      await p.click('.agent-ask button[data-kind="reject_once"]');
+      await p.waitForFunction(() => [...document.querySelectorAll(".agent-chat .ai-reply")].some((e) => e.textContent?.trim() === "Left alone."));
+      expect(await p.$$eval(".agent-tool", (els) => els.map((e) => [e.textContent?.trim(), e.getAttribute("data-status")]).at(-1))).toEqual(["Delete everything · failed", "failed"]);
+
+      // Stop ends the turn in hand; a refusal is said in words.
+      await say("Take your time");
+      await p.waitForFunction(() => [...document.querySelectorAll(".agent-chat .ai-reply")].some((e) => e.textContent?.trim() === "Working…"));
+      await p.click('.agent-chat button[aria-label="Stop"]');
+      await p.waitForFunction(() => [...document.querySelectorAll(".agent-chat .ai-notice")].some((e) => e.textContent === "Stopped."));
+      expect(await p.$eval(".agent-chat", (e) => e.textContent)).not.toContain("never said");
+      await say("Something it won't do");
+      await p.waitForFunction(() => [...document.querySelectorAll(".agent-chat .ai-error")].some((e) => e.textContent === "The agent declined this request."));
+
+      // Kept as a note, with what it did; then a new conversation with the same agent.
+      await p.click('.agent-chat button[aria-label="Save as a note"]');
+      await until(async () => (await paths()).some((x) => x.startsWith("AI/") && x.includes("Say hello")));
+      const kept = ((await api(`/vaults/${vaultId}/notes`)) as { id: number; path: string }[]).find((x) => x.path.startsWith("AI/") && x.path.includes("Say hello"))!;
+      const text = (await api(`/vaults/${vaultId}/notes/${kept.id}`)).content as string;
+      expect(text).toContain("assistant: Fake agent");
+      expect(text).toContain("**Ui:** Say hello\n\n*Search notes for boiler*\n\n**Fake agent:** Hello from **the agent**.");
+      expect(text).toContain("*Delete everything (failed)*");
+      expect(text).not.toContain("They want a greeting"); // its thinking isn't kept
+      await p.waitForFunction(() => !document.querySelector(".agent-chat .ai-you"));
+      // The agent dying ends the conversation, and says so.
+      await say("exit:2");
+      await p.waitForSelector('.agent-chat[data-status="ended"]');
+      expect(await p.$eval(".agent-chat .ai-error", (e) => e.textContent)).toBe("Fake agent stopped (code 2).");
+      expect(await p.$eval(".agent-chat textarea", (e) => (e as HTMLTextAreaElement).disabled)).toBe(true);
+      // What the agent was told at the start: who is calling, and that it's offered no files or terminal.
+      const seen = readFileSync(seenFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      expect(seen[0]).toMatchObject({ method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "do-notes" } } });
+      expect(seen[1].params.cwd).toBe(join(dir, "agent", `v${vaultId}`));
+      // Step 3: it was given this collection's DO Notes tools, with a token of its own, and told
+      // where it is with the first message and which note is open with each.
+      expect(seen[1].params.mcpServers).toEqual([{ type: "http", name: "do-notes", url: `${BASE}/mcp`, headers: [{ name: "Authorization", value: expect.stringMatching(/^Bearer cpm_/) }] }]);
+      const first = seen.find((x) => x.method === "session/prompt")!.params.prompt as { text: string }[];
+      expect(first.map((b) => b.text.slice(0, 60))).toEqual(["You are working inside DO Notes, a Markdown knowledge base, ", "The note open in DO Notes now: “Agent plan” (Agent plan.md).", "Say hello"]);
+      expect(first[0]!.text).toContain(`the collection with id ${vaultId}`);
+      expect(first[0]!.text).toContain("call collection_setup");
+      const second = seen.filter((x) => x.method === "session/prompt")[1]!.params.prompt as { text: string }[];
+      expect(second.map((b) => b.text)).toEqual(["The note open in DO Notes now: “Agent plan” (Agent plan.md).", "Change it"]);
+      // The token is this collection's alone.
+      const token = (seen[1].params.mcpServers[0].headers[0].value as string).slice(7);
+      const listed = await (await fetch(`${BASE}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_vaults", arguments: {} } }) })).json();
+      expect(JSON.parse(listed.result.content[0].text).vaults.map((x: { id: number }) => x.id)).toEqual([vaultId]);
+    } finally {
+      await p.evaluate((w) => (localStorage.removeItem("cp:agent-token"), Object.entries(w).forEach(([k, val]) => (val === null ? localStorage.removeItem(k) : localStorage.setItem(k, val)))), panelWas).catch(() => {});
+      await p.close();
+      // The agent's tokens show in Settings → Connections: take them away, for the tests that count what's there.
+      for (const t of (await api("/me/tokens")) as { id: number; name: string }[]) if (t.name === "Agent on this Mac") await api(`/me/tokens/${t.id}`, undefined, "DELETE");
+      helper.stop();
+      rmSync(dir, { recursive: true, force: true });
+      if (was.home === undefined) delete process.env.DO_NOTES_AGENT_HOME;
+      else process.env.DO_NOTES_AGENT_HOME = was.home;
+      if (was.config === undefined) delete process.env.DO_NOTES_AGENT_CONFIG;
+      else process.env.DO_NOTES_AGENT_CONFIG = was.config;
+    }
+  });
+
+  test("the buttons ask the agent (F46 step 4): with an agent paired, Fill in knowledge fields and the Book page's Fill in go to it as requests naming the tools", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "do-notes-agent-buttons-"));
+    const was = { home: process.env.DO_NOTES_AGENT_HOME, config: process.env.DO_NOTES_AGENT_CONFIG };
+    process.env.DO_NOTES_AGENT_HOME = dir;
+    process.env.DO_NOTES_AGENT_CONFIG = join(dir, "agent-helper.json");
+    const seenFile = join(dir, "seen.jsonl");
+    const helper = serveAgentHelper({ port: 4761, code: "WXYZ-2345", paired: {}, agents: [{ id: "fake", name: "Fake agent", command: process.execPath, args: [join(import.meta.dir, "..", "fakeAcpAgent.ts")], env: { FAKE_ACP_SEEN: seenFile } }] }, 4761);
+    const v = (await api("/vaults", { name: "Asked" })).id;
+    await api(`/vaults/${v}/book`, { genre: "fiction" }, "PUT");
+    const one = (await api(`/vaults/${v}/notes`, { path: "Book 1/01 Wake.md", content: "---\ntype: Chapter\n---\n# Wake\n\nTam wakes.\n" })).id;
+    await api(`/vaults/${v}/notes`, { path: "Book 1/02 Drift.md", content: "---\ntype: Chapter\n---\n# Drift\n\nTam drifts.\n" });
+    const p = await open(`/v/${v}/n/${one}`);
+    const panelWas = await p.evaluate(() => ({ "cp:right": localStorage.getItem("cp:right"), "cp:rightTab": localStorage.getItem("cp:rightTab"), "cp:ai": localStorage.getItem("cp:ai") }));
+    const prompts = () => (existsSync(seenFile) ? readFileSync(seenFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((x) => x.method === "session/prompt").map((x) => (x.params.prompt as { text: string }[]).at(-1)!.text) : []);
+    try {
+      await p.evaluate(
+        () =>
+          new Promise<void>((res, rej) => {
+            const ws = new WebSocket("ws://127.0.0.1:4761/agent");
+            ws.onopen = () => ws.send(JSON.stringify({ t: "pair", code: "WXYZ-2345" }));
+            ws.onmessage = (e) => {
+              const m = JSON.parse(String(e.data));
+              if (m.t === "paired") (localStorage.setItem("cp:agent-token", m.token), localStorage.setItem("cp:ai", "agent:fake"), ws.close(), res());
+              else if (m.t === "error") rej(new Error(m.message));
+            };
+          }),
+      );
+      await p.reload();
+      await p.waitForSelector(".note-body[data-synced]");
+      // The helper's one agent: the note's button goes to it, and the panel opens on it.
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("k");
+      await p.keyboard.up(MOD);
+      await p.waitForSelector(".palette input");
+      await p.keyboard.type("Fill in knowledge fields");
+      await p.waitForFunction(() => document.querySelector(".palette li.on .palette-title")?.textContent?.startsWith("Fill in knowledge fields"));
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => document.querySelector(".agent-chat .ai-you")?.textContent?.startsWith("Fill in the knowledge fields of “01 Wake”."), { timeout: 15000 });
+      await until(() => prompts().length === 1, 10000);
+      expect(prompts()[0]).toContain("set_knowledge_fields");
+      await p.waitForFunction(() => document.querySelector(".agent-chat .ai-reply")?.textContent?.trim() === "ready");
+      // The Book page's Fill in: one request for the lot, in a new conversation.
+      await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".type-row")].find((b) => b.textContent?.trim() === "Book")!.click());
+      await p.waitForSelector(".book-chapters li");
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".book-run button")].find((b) => b.textContent?.includes("Fill in all 2 chapters"))!.click());
+      await until(() => prompts().some((t) => t.startsWith("Fill in the facts of this book's chapters.")), 15000);
+      expect(prompts().at(-1)).toContain("set_chapter_facts");
+      expect(prompts().at(-1)).toContain("Book/What to pull out");
+      // And one chapter's own button names it.
+      await p.waitForFunction(() => document.querySelector(".agent-chat .ai-reply")?.textContent?.trim() === "ready");
+      await p.evaluate(() => document.querySelector<HTMLButtonElement>('.book-chapters button[aria-label="Fill in the facts of 02 Drift"]')!.click());
+      await until(() => prompts().some((t) => t.startsWith("Fill in the facts of the chapter “02 Drift”.")), 15000);
+    } finally {
+      await p.evaluate((w) => (localStorage.removeItem("cp:agent-token"), Object.entries(w).forEach(([k, val]) => (val === null ? localStorage.removeItem(k) : localStorage.setItem(k, val)))), panelWas).catch(() => {});
+      await p.close();
+      for (const t of (await api("/me/tokens")) as { id: number; name: string }[]) if (t.name === "Agent on this Mac") await api(`/me/tokens/${t.id}`, undefined, "DELETE");
+      helper.stop();
+      rmSync(dir, { recursive: true, force: true });
+      if (was.home === undefined) delete process.env.DO_NOTES_AGENT_HOME;
+      else process.env.DO_NOTES_AGENT_HOME = was.home;
+      if (was.config === undefined) delete process.env.DO_NOTES_AGENT_CONFIG;
+      else process.env.DO_NOTES_AGENT_CONFIG = was.config;
+    }
+  });
+});
+
+describe("knowledge fields and the check page (F44)", () => {
+  beforeAll(freshBrowser);
+  const noteText = async (id: number) => (await api(`/vaults/${vaultId}/notes/${id}`)).content as string;
+  test("knowledge fields (F44): the buttons hand the agent a request, and a note marked as verified shows it", async () => {
+    await note("Trust/Flue survey.md", "# Flue survey\n\nThe flue was fitted in 2019.\n");
+    const b = await note("Trust/Flue.md", "# Flue\n\nA 2019 flue, per [[Flue survey]].\n");
+    const p = await openNote(b.id);
+    await p.waitForSelector(".cm-content");
+    const panelWas = await p.evaluate(() => ({ "cp:right": localStorage.getItem("cp:right"), "cp:rightTab": localStorage.getItem("cp:rightTab") }));
+    const run = async (words: string) => {
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("k");
+      await p.keyboard.up(MOD);
+      await p.waitForSelector(".palette input");
+      await p.keyboard.type(words);
+      await Bun.sleep(150);
+      await p.keyboard.press("Enter");
+    };
+    const text = () => noteText(b.id);
+    const requested = async (starts: string, mentions: string) => {
+      await p.waitForFunction((s) => document.querySelector(".ai-panel .agent-request-text")?.textContent?.startsWith(s), {}, starts);
+      expect(await p.$eval(".agent-request-text", (e) => e.textContent)).toContain(mentions);
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".agent-request button")].find((x) => x.textContent === "Dismiss")!.click());
+      await p.waitForSelector(".agent-request", { hidden: true });
+    };
+
+    // Each of the three asks the agent (here none is paired, so the request waits in the panel); none changes the note.
+    await run("fill in knowledge fields");
+    await requested("Fill in the knowledge fields of “Flue”.", "set_knowledge_fields");
+    await run("suggest relationships");
+    await requested("Suggest relationships from “Flue”", "add_relationship");
+    await run("check against sources");
+    await requested("Check “Flue” against the sources it names.", "mark_verified");
+    expect(await text()).not.toContain("description:");
+
+    // Mark as verified, by you: the note says so beside its type.
+    expect(await p.$(".trust-chip")).toBeNull();
+    await run("mark as verified");
+    await p.waitForSelector('.trust-chip[data-tier="human-reviewed"]');
+    expect(await p.$eval(".trust-chip", (e) => e.textContent?.trim())).toBe("Reviewed");
+    expect(await text()).toMatch(/verified:\n  - by: human:[a-z0-9-]+\n    at: \d{4}-\d\d-\d\dT/);
+    // Typed in since: changed since it was verified.
+    await (await p.$$(".cm-content .cm-line")).at(-1)!.click();
+    await p.keyboard.press("End");
+    await p.keyboard.type(" It was swept in 2024.");
+    await p.waitForSelector('.trust-chip[data-tier="changed"]', { timeout: 15000 });
+    expect(await p.$eval(".trust-chip", (e) => e.textContent?.trim())).toBe("Changed since verified");
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/knowledge-trust.png` });
+    await until(async () => (await text()).includes("swept in 2024"), 8000);
+    // Verified again, so the check page's "changed" list is empty for the next test.
+    await run("mark as verified");
+    await p.waitForSelector('.trust-chip[data-tier="human-reviewed"]');
+    await p.evaluate((was) => Object.entries(was).forEach(([k, val]) => (val === null ? localStorage.removeItem(k) : localStorage.setItem(k, val))), panelWas).catch(() => {});
+    await p.close();
+  });
+
+  test("check this collection (F44 step 4): the lists, a line opens its note, and a list is handed to the agent panel as a request", async () => {
+    await note("Trust/Gas rules 2019.md", "---\ndescription: The 2019 rules.\nstatus: deprecated\nstale_after: 2020-06-01\n---\n# Gas rules 2019\n");
+    const rules = await note("Trust/Gas rules.md", '---\ndescription: Today\'s rules.\ncontradicts: "[[Gas rules 2019]]"\n---\n# Gas rules\n\nNot [[Gas rules 2019]].\n');
+    const p = await open(`/v/${vaultId}`);
+    await p.waitForSelector(".tree-row");
     await p.keyboard.down(MOD);
-    await p.keyboard.press("j");
+    await p.keyboard.press("k");
     await p.keyboard.up(MOD);
-    await p.waitForSelector(".right-panel .ai-panel .ai-picker");
-    await p.select(".ai-picker", String(apple.id));
-    await ask(p, ".ai-panel", "When is the boiler serviced?");
-    await p.waitForFunction(() => document.querySelector(".ai-panel")?.textContent?.includes("Apple Intelligence runs in the DO Notes app"));
-    // In the app: a stand-in for ios/AI/AppleModel.swift, answering in two pieces.
-    await p.evaluate(() => {
-      const w = window as any;
-      w.cpAppleModel = { available: true, contextSize: 8192 };
-      w.prompts = [];
-      w.webkit = {
-        messageHandlers: {
-          appleModel: {
-            postMessage(m: any) {
-              if (m.op !== "generate") return;
-              w.prompts.push(m);
-              const say = (detail: object) => window.dispatchEvent(new CustomEvent("cp-apple-model", { detail: { id: m.id, ...detail } }));
-              setTimeout(() => say({ text: "In March" }), 50);
-              setTimeout(() => say({ text: "In March ([[Boiler]]).", done: true }), 300);
-            },
-          },
-        },
-      };
-    });
-    await ask(p, ".ai-panel", "When is the boiler serviced?");
-    await until(async () => (await replies(p, ".ai-panel")).includes("In March (Boiler)."));
-    expect(await p.$eval(".ai-panel .ai-cost", (e) => e.textContent)).toBe("On this device");
-    const sent = await p.evaluate(() => (window as any).prompts[0]);
-    expect(sent.instructions).toContain('<note title="Boiler">');
-    expect(sent.prompt.endsWith("When is the boiler serviced?")).toBe(true);
-    expect(await p.$(".ai-panel .ai-reply a.internal-link")).not.toBeNull();
-    await api(`/me/assistants/${apple.id}`, undefined, "DELETE");
+    await p.waitForSelector(".palette input");
+    await p.keyboard.type("Check this collection");
+    await Bun.sleep(150);
+    await p.keyboard.press("Enter");
+    await p.waitForSelector('.check-page [data-check="stale"]');
+    const list = (key: string) => p.$eval(`.check-page [data-check="${key}"] .check-list`, (e) => e.textContent ?? "");
+    expect(await list("stale")).toContain("Gas rules 2019");
+    expect(await list("stale")).toContain("1 Jun 2020");
+    expect(await list("deprecated")).toMatch(/Gas rules 2019\s+linked from\s+Gas rules/);
+    expect(await list("contradicts")).toMatch(/Gas rules\s+contradicts\s+Gas rules 2019/);
+    expect(await p.$('.check-page [data-check="changed"]')).toBeNull(); // an empty list isn't shown
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/check.png` });
+
+    // Hand the list to the agent: with none paired it waits in the panel, and the request names the list and the tool that gets it.
+    await p.click('.check-page button[data-ask="contradicts"]');
+    await p.waitForSelector(".ai-panel .agent-request .agent-request-text");
+    const sent = await p.$eval(".agent-request-text", (e) => e.textContent ?? "");
+    expect(sent).toContain("Work through the “Contradictions” list");
+    expect(sent).toContain("check_collection");
+
+    // A line opens its note.
+    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('.check-page [data-check="contradicts"] .check-list .link')].find((b) => b.textContent?.trim() === "Gas rules")!.click());
+    await p.waitForFunction((id) => location.pathname.endsWith(`/n/${id}`), {}, rules.id);
     await p.evaluate(() => localStorage.setItem("cp:rightTab", "links")); // as the tests after expect
     await p.close();
   });
@@ -2930,6 +3258,65 @@ describe("types (F16)", () => {
     await g.close();
   });
 
+  test("a kind on a link in the text (F44): shown on the link and in the side panel, set from the link, taken off from the panel, added from Add relationship", async () => {
+    await note("Kinds/Survey.md", "# Survey\n");
+    await note("Kinds/Slab.md", "# Slab\n");
+    await note("Kinds/Gable end.md", "# Gable end\n");
+    const b = await note("Kinds/Budget.md", "# Budget\n\nThe budget (supports:: [[Survey]]) holds.\n\nSee [[Slab]] too.\n");
+    const p = await openNote(b.id);
+    // Off the line being edited, the brackets and colons are gone and the kind is a label.
+    await p.waitForSelector(".cm-lp-kind");
+    expect(await p.$eval(".cm-lp-kind", (e) => e.textContent)).toBe("supports");
+    expect(await p.$eval(".cm-lp-kind", (e) => e.closest(".cm-line")!.textContent)).toBe("The budget supportsSurvey holds.");
+    // The side panel reads it like a property, and says where it's kept.
+    await p.waitForSelector('.relationships li[data-in-text] button[aria-label="Budget supports Survey"]');
+    expect(await p.$eval(".relationships li[data-in-text] .rel-in-text", (e) => e.textContent)).toBe("in the text");
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/link-kind.png` });
+
+    // With the cursor in a plain link, the link's own button asks for a kind and writes it there.
+    await p.click(".cm-content");
+    await p.keyboard.down(MOD);
+    await p.keyboard.press(process.platform === "darwin" ? "ArrowDown" : "End");
+    await p.keyboard.up(MOD);
+    for (let i = 0; i < 8; i++) await p.keyboard.press("ArrowLeft");
+    await p.waitForSelector(".cm-link-kind");
+    expect(await p.$eval(".cm-link-kind", (e) => e.textContent)).toBe("Kind…");
+    await p.click(".cm-link-kind");
+    await choose(p, "depends on");
+    await until(async () => (await read("Kinds/Budget.md"))?.includes("See (depends-on:: [[Slab]]) too.") ?? false, 8000);
+    // Now the button names the kind.
+    await p.waitForFunction(() => document.querySelector(".cm-link-kind")?.textContent === "depends-on ▾");
+    await p.waitForSelector('.relationships li[data-in-text] button[aria-label="Budget depends on Slab"]');
+
+    // From the side panel: the kind comes off, the link stays; Undo puts it back.
+    await p.focus('.relationships button[aria-label="Change “Budget supports Survey”"]');
+    await p.keyboard.press("Enter");
+    await p.waitForSelector(".menu-item:focus");
+    await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".menu-item")].find((m) => m.textContent?.startsWith("Take the kind off"))!.click());
+    await until(async () => (await read("Kinds/Budget.md"))?.includes("The budget [[Survey]] holds.") ?? false, 8000);
+    await p.waitForFunction(() => [...document.querySelectorAll(".toast")].some((t) => t.textContent?.includes("Removed: Budget supports Survey")));
+    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".toast-action")].filter((x) => x.textContent === "Undo").pop()!.click());
+    await until(async () => (await read("Kinds/Budget.md"))?.includes("The budget (supports:: [[Survey]]) holds.") ?? false, 8000);
+
+    // Add relationship, "On the link in the text": no link to that note yet, so a line is added.
+    await p.waitForSelector(".relationships .rel-add");
+    await p.click(".relationships .rel-add");
+    await p.waitForSelector('.rel-builder [data-combo="kind"]:focus');
+    await p.keyboard.type("part of");
+    await Bun.sleep(100);
+    await p.keyboard.press("Enter");
+    await p.waitForSelector('.rel-builder [data-combo="second"]:focus');
+    await p.keyboard.type("Gable end");
+    await p.waitForFunction(() => (document.querySelector(".combo-list li")?.textContent ?? "").includes("Gable end"));
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => document.querySelector(".rel-said")?.textContent === "Budget part of Gable end");
+    await p.click('.rel-builder input[name="inText"]');
+    await p.click(".rel-builder [data-dialog-action]");
+    await until(async () => (await read("Kinds/Budget.md"))?.endsWith("too.\n\npart-of:: [[Gable end]]\n") ?? false, 8000);
+    expect(await read("Kinds/Budget.md")).not.toContain("---");
+    await p.close();
+  });
+
   test("own kinds of relationship (F31): offered first in Add relationship, and named the other way round on the other note", async () => {
     const kinds = await note("Relationships.md", "# Relationships\n\n| Relationship | Other direction | Meaning |\n| --- | --- | --- |\n| comes before | comes after | Happens first |\n");
     const loft = await note("Build/Ceiling.md", "# Ceiling\n");
@@ -2966,6 +3353,9 @@ describe("types (F16)", () => {
       // And again, from Ceiling's side, choosing the other way round: written into Joists all the same.
       await p.goto(`${BASE}/v/${vaultId}/n/${loft.id}`);
       await p.waitForSelector(".cm-content");
+      // Until the note's text has arrived it can't be changed, and Add relationship does nothing:
+      // that, not the cursor, was why the builder's first box now and then never had it.
+      await p.waitForSelector(".note-body[data-synced]");
       await p.keyboard.down(MOD);
       await p.keyboard.press("k");
       await p.keyboard.up(MOD);
@@ -3072,7 +3462,8 @@ describe("types (F16)", () => {
     await p.waitForSelector(".type-editor .type-prop");
     expect(await p.$(".cm-type-def-line")).not.toBeNull(); // no second, raw properties form
     await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".type-editor button")].find((b) => b.textContent?.includes("Add a property"))!.click());
-    await p.waitForFunction(() => document.querySelectorAll(".type-prop").length === 5);
+    // Book's own four, the knowledge fields it lacks (F44: it has a status of its own), and the new one.
+    await p.waitForFunction(() => document.querySelectorAll(".type-prop").length === 9);
     const last = ".type-prop:last-child";
     await p.click(`${last} .type-prop-name`);
     await p.evaluate((sel) => document.querySelector<HTMLInputElement>(`${sel} .type-prop-name`)!.select(), last);
@@ -3575,14 +3966,6 @@ describe("accessibility (axe)", () => {
         await p.goto(`${BASE}/v/${vaultId}/journal`);
         await p.waitForSelector(".journal-day, .journal-main .muted");
         problems.push(...(await audit(p, `${tag} journal`)));
-        await p.goto(`${BASE}/v/${vaultId}/graph?type=Gadget`);
-        await p.waitForSelector(".graph-bar");
-        await p.click(".graph-bar button[aria-expanded]");
-        await p.waitForSelector(".graph-filters");
-        problems.push(...(await audit(p, `${tag} graph with filters`)));
-        await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".graph-bar button")].find((b) => b.textContent?.includes("Timeline"))!.click());
-        await p.waitForSelector(".graph-timeline");
-        problems.push(...(await audit(p, `${tag} graph with the timeline`)));
         if (!phone) {
           await p.keyboard.down(MOD);
           await p.keyboard.press("k");
@@ -3602,7 +3985,7 @@ describe("accessibility (axe)", () => {
       await p.waitForSelector(".tree-row");
       await p.click('[aria-label="Settings"]');
       await p.waitForSelector(".settings-nav");
-      for (const label of ["Account", "This collection", "Website", "AI assistants", "Connections", "Admin"]) {
+      for (const label of ["Account", "This collection", "Website", "Agents", "Connections", "Admin"]) {
         const b = await p.evaluateHandle((l) => [...document.querySelectorAll(".settings-nav button")].find((x) => x.textContent?.startsWith(l)), label);
         if (!(await (b as any).evaluate((x: unknown) => !!x))) continue;
         await (b as any).click();
@@ -3834,10 +4217,17 @@ describe("editor usability, release 1", () => {
       return { x: r.left + 40, y: r.top + r.height / 2, text: line.textContent! };
     });
     await p.mouse.click(at.x, at.y);
-    await Bun.sleep(600); // saved 400 ms after the last move
+    // Saved 400 ms after the last move, once the note has settled where it opened. Wait for it
+    // to be kept (a scroll event asks again, should the click have come before it settled).
+    await until(async () => {
+      if (await p.evaluate(() => Object.values(JSON.parse(localStorage.getItem("cp:places") ?? "{}") as Record<string, { top: number; anchor: number }>).some((x) => x.top > 1500 && x.anchor > 0))) return true;
+      await p.$eval(".cm-scroller", (e) => e.dispatchEvent(new Event("scroll")));
+      await Bun.sleep(500);
+      return false;
+    }, 10_000);
     await p.reload({ waitUntil: "load" });
     await p.waitForSelector(".cm-content");
-    await until(async () => (await p.$eval(".cm-scroller", (e) => e.scrollTop)) > 1500);
+    await until(async () => (await p.$eval(".cm-scroller", (e) => e.scrollTop)) > 1500, 10_000);
     await p.focus(".cm-content");
     await p.keyboard.type("XYZ");
     // Typed into the line that was clicked.
@@ -3875,7 +4265,8 @@ describe("editor usability, release 1", () => {
     await fetch(`${BASE}/api/vaults/${vaultId}/files`, { method: "POST", body: form, headers: { cookie } });
     const n = await note("Usability/Zoom.md", "# Zoom\n\n![[attachments/zoom.png|200]]\n\nText.\n");
     const p = await openNote(n.id);
-    await p.waitForSelector(".cm-lp-image");
+    // Until the picture has loaded it has no size, and nothing to click.
+    await p.waitForFunction(() => (document.querySelector(".cm-lp-image")?.getBoundingClientRect().width ?? 0) > 0);
     await p.click(".cm-lp-image");
     await p.waitForSelector(".lightbox img");
     expect(await p.$eval(".lightbox img", (e) => (e as HTMLImageElement).src)).toContain("zoom.png");
@@ -4427,6 +4818,7 @@ describe("boards (F11)", () => {
     await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Quotes from three builders"));
     expect(await p.$eval(".board-text .board-body", (e) => e.innerHTML)).toContain("<strong>Budget</strong>");
     expect(await p.$eval(".board-group-label", (e) => e.textContent)).toBe("Plans");
+    await p.waitForSelector(".react-flow__edge-text"); // arrows are drawn a moment after the cards
     expect(await p.$eval(".react-flow__edge-text", (e) => e.textContent)).toBe("pays for");
     expect(await p.$$eval(".board-note.board-c4", (l) => l.length)).toBe(1);
     // The editor's view switch isn't shown.
@@ -4440,21 +4832,21 @@ describe("boards (F11)", () => {
     expect(await stored(b.id)).toBe(text);
   });
 
-  test("a board (now made only by import, F42 step 7): add a text card and a note card, join them, label the arrow, Undo", async () => {
+  test("New board from ⌘K (back in F43); add a text card and a note card, join them, label the arrow, Undo", async () => {
     const idea = (await note("Boards/Idea.md", "# Idea\n\nA shed.\n")) as { id: number };
-    const board = (await note("Garden.canvas", '{"nodes":[],"edges":[]}')) as { id: number };
-    const p = await openNote(board.id);
-    await p.waitForSelector(".board-body-wrap[data-synced] .board-empty");
-    const id = Number(p.url().split("/").pop());
-    expect((await api(`/vaults/${vaultId}/notes/${id}`)).path).toBe("Garden.canvas");
-    // ⌘K no longer offers New board: the map replaces boards.
+    const p = await openNote(idea.id);
+    // The file panel offers it too.
+    await p.waitForSelector('.sidebar-actions button[aria-label="New board"]');
     await p.keyboard.down(MOD);
     await p.keyboard.press("k");
     await p.keyboard.up(MOD);
     await p.waitForSelector(".palette li");
     await p.keyboard.type("new board");
-    expect(await p.$$eval(".palette li", (ls) => ls.some((l) => l.textContent?.includes("New board")))).toBe(false);
-    await p.keyboard.press("Escape");
+    await p.keyboard.press("Enter");
+    await answer(p, "Garden");
+    await p.waitForSelector(".board-body-wrap[data-synced] .board-empty");
+    const id = Number(p.url().split("/").pop());
+    expect((await api(`/vaults/${vaultId}/notes/${id}`)).path).toBe("Garden.canvas");
     // In the file tree, with a board's icon.
     await p.waitForFunction(() => [...document.querySelectorAll(".tree-row")].some((r) => r.textContent === "Garden" && r.querySelector(".tree-board")));
 
@@ -4719,6 +5111,644 @@ describe("boards (F11)", () => {
     expect(openMs).toBeLessThan(10_000);
     expect(run.moved).toBe(true);
     expect(run.ms).toBeLessThan(2500);
+    await p.close();
+  });
+  // ── F43 step 2: the fluid feel ────────────────────────────────────────────────────────────
+
+  test("double-click the empty board to write a card; it grows to fit, folds to its title and opens again (F43)", async () => {
+    await freshBrowser(); // these tests open a page each (see `launch`)
+    const b = (await note("Boards/Quick.canvas", '{"nodes":[],"edges":[]}')) as { id: number };
+    const p = await open(`/v/${vaultId}/n/${b.id}`);
+    await p.waitForSelector(".board-body-wrap[data-synced] .board-empty");
+    const pane = (await (await p.$(".react-flow__pane"))!.boundingBox())!;
+    await p.mouse.click(pane.x + pane.width / 2, pane.y + pane.height / 2, { count: 2 });
+    await p.waitForSelector(".board-text-edit:focus");
+    await p.keyboard.type("Shed ideas");
+    for (let i = 1; i <= 9; i++) {
+      await p.keyboard.press("Enter");
+      await p.keyboard.type(`line ${i}`);
+    }
+    // Clicking the empty board ends writing, and the card is now tall enough for all ten lines.
+    await p.mouse.click(pane.x + 30, pane.y + pane.height - 30);
+    await p.waitForSelector(".board-text .board-body");
+    await until(async () => (JSON.parse(await stored(b.id)).nodes[0]?.height ?? 0) > 200);
+    const made = JSON.parse(await stored(b.id)).nodes[0];
+    expect(made.type).toBe("text");
+    expect(made.text).toContain("line 9");
+
+    // Fold it from ⌘K: only the first line shows, and the file says so.
+    await p.click(".board-text");
+    await p.keyboard.down(MOD);
+    await p.keyboard.press("k");
+    await p.keyboard.up(MOD);
+    await p.waitForSelector(".palette li");
+    await p.keyboard.type("fold or unfold the cards");
+    await p.keyboard.press("Enter");
+    await p.waitForSelector(".board-card.folded");
+    expect(await p.$eval(".board-fold-text", (e) => e.textContent)).toBe("Shed ideas");
+    await until(async () => JSON.parse(await stored(b.id)).nodes[0].folded === true);
+    expect((await p.$eval(".react-flow__node", (e) => e.getBoundingClientRect().height)) < 80).toBe(true);
+    // Its own arrow opens it again, with its height as it was.
+    await p.click(".board-fold");
+    await p.waitForFunction(() => !document.querySelector(".board-card.folded"));
+    await until(async () => JSON.parse(await stored(b.id)).nodes[0].folded === undefined);
+    expect(JSON.parse(await stored(b.id)).nodes[0].height).toBe(made.height);
+    await p.close();
+  });
+
+  test("a note is written on its card, with the note's own editor (F43)", async () => {
+    const n = (await note("Boards/Fence.md", "# Fence\n\nSix panels.\n")) as { id: number };
+    const b = (await note("Boards/Edit.canvas", boardText([{ id: "f", type: "file", file: "Boards/Fence.md", x: 0, y: 0, width: 400, height: 300 }]))) as { id: number };
+    const p = await openBoard(b.id);
+    await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Six panels"));
+    const body = (await (await p.$(".board-note .board-body"))!.boundingBox())!;
+    await p.mouse.click(body.x + body.width / 2, body.y + body.height - 20, { count: 2 });
+    await p.waitForSelector(".board-note-edit[data-ready] .cm-content");
+    await p.click(".board-note-edit .cm-content");
+    await p.keyboard.down(MOD);
+    await p.keyboard.press("End");
+    await p.keyboard.up(MOD);
+    await p.keyboard.type("\nAnd a gate.");
+    // Delete in the editor is typing, not "remove the card".
+    await p.keyboard.type("x");
+    await p.keyboard.press("Backspace");
+    await until(async () => ((await api(`/vaults/${vaultId}/notes/${n.id}`)).content as string).includes("And a gate."));
+    expect(await p.$$eval(".react-flow__node", (l) => l.length)).toBe(1);
+    // Click the empty board: back to the card, showing what was written.
+    const pane = (await (await p.$(".react-flow__pane"))!.boundingBox())!;
+    await p.mouse.click(pane.x + 30, pane.y + pane.height - 30);
+    await p.waitForFunction(() => !document.querySelector(".board-note-edit") && document.querySelector(".board-note .board-body")?.textContent?.includes("And a gate."), { timeout: 15_000 });
+    // The board's file wasn't touched by any of it, apart from the card's height.
+    expect(JSON.parse(await stored(b.id)).nodes[0].file).toBe("Boards/Fence.md");
+    await p.close();
+  });
+
+  test("writing on a card works with the board zoomed out: a click lands where it points (F43)", async () => {
+    const n = (await note("Boards/Zoomed.md", "# Zoomed\n\nFirst line here.\n\nSecond line here.\n")) as { id: number };
+    // A second card far off, so fitting the board zooms it out.
+    const b = (await note(
+      "Boards/Zoom.canvas",
+      boardText([
+        { id: "z", type: "file", file: "Boards/Zoomed.md", x: 0, y: 0, width: 420, height: 320 },
+        { id: "far", type: "text", text: "Far away", x: 1700, y: 1100, width: 200, height: 80 },
+      ]),
+    )) as { id: number };
+    const p = await openBoard(b.id);
+    await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Second line"));
+    const scale = () => p.$eval(".react-flow__viewport", (e) => new DOMMatrix(getComputedStyle(e).transform).a);
+    await until(async () => (await scale()) < 0.8);
+    const body = (await (await p.$(".board-note .board-body"))!.boundingBox())!;
+    await p.mouse.click(body.x + body.width / 2, body.y + body.height - 10, { count: 2 });
+    await p.waitForSelector(".board-note-edit[data-ready] .cm-content");
+    // Click just past the end of "First line here." and type: it goes there, not somewhere else.
+    const line = await p.evaluate(() => {
+      const l = [...document.querySelectorAll<HTMLElement>(".board-note-edit .cm-line")].find((x) => x.textContent?.includes("First line here."))!;
+      const r = document.createRange();
+      r.selectNodeContents(l);
+      const box = r.getBoundingClientRect();
+      return { x: box.right, y: box.top + box.height / 2 };
+    });
+    await p.mouse.click(line.x + 6, line.y);
+    await p.keyboard.type(" Typed.");
+    await until(async () => ((await api(`/vaults/${vaultId}/notes/${n.id}`)).content as string).includes("First line here. Typed."));
+    await p.close();
+  });
+
+  test("on a phone, tap a note card and Write on the card: the note's editor opens there and takes typing (F43)", async () => {
+    const n = (await note("Boards/Pocket.md", "# Pocket\n\nOn the phone.\n")) as { id: number };
+    const b = (await note("Boards/Phone.canvas", boardText([{ id: "k", type: "file", file: "Boards/Pocket.md", x: 0, y: 0, width: 320, height: 260 }]))) as { id: number };
+    const p = await openBoard(b.id, true);
+    await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("On the phone"));
+    const body = (await (await p.$(".board-note .board-body"))!.boundingBox())!;
+    await p.touchscreen.tap(body.x + body.width / 2, body.y + body.height / 2);
+    await p.waitForSelector('.board-toolbar button[aria-label="Write on the card"]');
+    await p.click('.board-toolbar button[aria-label="Write on the card"]');
+    await p.waitForSelector(".board-note-edit[data-ready] .cm-content");
+    await p.keyboard.type("Typed by thumb. ");
+    await until(async () => ((await api(`/vaults/${vaultId}/notes/${n.id}`)).content as string).includes("Typed by thumb."));
+    await p.close();
+  });
+
+  test("an arrow can be drawn straight down, from the bottom of one card to the top of the one below (F43)", async () => {
+    await note("Boards/Upper.md", "# Upper\n\nAbove.\n");
+    await note("Boards/Lower.md", "# Lower\n\nBelow.\n");
+    const b = (await note(
+      "Boards/Down.canvas",
+      boardText([
+        { id: "u", type: "file", file: "Boards/Upper.md", x: 0, y: 0, width: 300, height: 160 },
+        { id: "l", type: "file", file: "Boards/Lower.md", x: 0, y: 320, width: 300, height: 160 },
+      ]),
+    )) as { id: number };
+    const p = await openBoard(b.id);
+    await p.waitForFunction(() => document.querySelectorAll(".board-note .board-body").length === 2);
+    const mid = (sel: string) =>
+      p.$eval(sel, (e) => {
+        const r = e.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+    const from = await mid('.react-flow__node[data-id="u"] .react-flow__handle-bottom');
+    const to = await mid('.react-flow__node[data-id="l"] .react-flow__handle-top');
+    await p.mouse.move(from.x, from.y);
+    await p.mouse.down();
+    await p.mouse.move(from.x, from.y + 20, { steps: 3 });
+    await p.mouse.move(to.x, to.y, { steps: 8 });
+    await p.mouse.up();
+    // Two notes: the board asks how they relate; Escape leaves a plain arrow (F44).
+    await p.waitForSelector(".choose input");
+    await p.keyboard.press("Escape");
+    await until(async () => JSON.parse(await stored(b.id)).edges.length === 1);
+    const e = JSON.parse(await stored(b.id)).edges[0];
+    expect([e.fromNode, e.fromSide, e.toNode, e.toSide, e.label]).toEqual(["u", "bottom", "l", "top", undefined]);
+    await p.close();
+  });
+
+  // ── F43 step 4: groups, arrow styles, tags and properties ────────────────────────────────
+  test("arrow styles, a group named and arranged, and a note's type, tags and properties on its card (F43)", async () => {
+    await freshBrowser();
+    await note("Boards/Ann.md", "---\ntype: Person\ntags: [trade]\nrole: Builder\nicon: 🙂\n---\n# Ann\n\nQuoted in May.\n");
+    await note("Boards/Slates.md", "# Slates\n\nNeeds forty.\n");
+    const b = (await note(
+      "Boards/Styles.canvas",
+      boardText(
+        [
+          { id: "g", type: "group", x: -40, y: -60, width: 900, height: 700 },
+          { id: "a", type: "file", file: "Boards/Ann.md", x: 0, y: 0, width: 320, height: 260 },
+          { id: "r", type: "file", file: "Boards/Slates.md", x: 100, y: 100, width: 320, height: 200 },
+        ],
+        [{ id: "e", fromNode: "a", toNode: "r" }],
+      ),
+    )) as { id: number };
+    const p = await openBoard(b.id);
+    const file = async () => JSON.parse(await stored(b.id)) as { nodes: any[]; edges: any[] };
+    const palette = async (words: string) => {
+      await p.focus(".board");
+      await p.keyboard.down(MOD);
+      await p.keyboard.press("k");
+      await p.keyboard.up(MOD);
+      await p.waitForSelector(".palette li");
+      await p.keyboard.type(words);
+      await p.keyboard.press("Enter");
+    };
+
+    // The card says what kind of note it is, its tags and its properties (not its icon).
+    await p.waitForSelector('.react-flow__node[data-id="a"] .board-details .board-prop');
+    const said = await p.$eval('.react-flow__node[data-id="a"] .board-details', (e) => [...e.children].map((c) => c.textContent?.trim()));
+    expect(said).toEqual(["Person", "#trade", "role Builder"]);
+    // The properties aren't repeated as a table in the card's text.
+    expect(await p.$eval('.react-flow__node[data-id="a"] .board-body', (e) => e.textContent)).not.toContain("Builder");
+    expect(await p.$eval('.react-flow__node[data-id="a"] .board-body', (e) => e.textContent)).toContain("Quoted in May");
+    expect(await p.$('.react-flow__node[data-id="r"] .board-details')).toBeNull();
+    await p.click('.board-toolbar button[aria-label="Tags and properties on cards"]');
+    await p.waitForFunction(() => !document.querySelector(".board-details"));
+    await p.click('.board-toolbar button[aria-label="Tags and properties on cards"]');
+    await p.waitForSelector(".board-details");
+
+    // An arrow, chosen from the list, drawn dashed (⌘K), then straight and both ways (the toolbar).
+    await palette("arrows on this board");
+    await p.waitForSelector(".choose li");
+    await p.keyboard.press("Enter");
+    await p.waitForSelector('.board-toolbar button[aria-label="Arrow style"]');
+    await palette("arrow style");
+    await p.waitForSelector(".choose input");
+    await p.keyboard.type("Dashed");
+    await p.keyboard.press("Enter");
+    await until(async () => (await file()).edges[0]?.line === "dashed", 8000);
+    await p.waitForSelector(".react-flow__edge.board-edge.dashed");
+    const pick = async (item: string) => {
+      await p.click('.board-toolbar button[aria-label="Arrow style"]');
+      await p.waitForSelector(".menu-item");
+      await p.evaluate((t) => [...document.querySelectorAll<HTMLElement>(".menu-item")].find((m) => m.textContent?.trim() === t)!.click(), item);
+    };
+    await pick("Straight");
+    await pick("Both ways");
+    await until(async () => (await file()).edges[0]?.fromEnd === "arrow", 8000);
+    expect((await file()).edges[0]).toMatchObject({ line: "dashed", path: "straight", fromEnd: "arrow", fromNode: "a", toNode: "r" });
+    // Both arrowheads are drawn, in the arrow's colour.
+    expect(await p.$eval(".react-flow__edge.board-edge path.react-flow__edge-path", (e) => [e.getAttribute("marker-start"), e.getAttribute("marker-end")].every((m) => !!m && !!document.getElementById(m.slice(6, -2))))).toBe(true);
+
+    // The group: named, then its cards (which overlapped) laid out inside it by Tidy up.
+    const corner = await p.$eval('.react-flow__node[data-id="g"]', (e) => {
+      const r = e.getBoundingClientRect();
+      return { x: r.left + 14, y: r.top + 14 }; // its own corner, clear of its cards
+    });
+    await p.mouse.click(corner.x, corner.y);
+    await p.waitForSelector(".board-group-label.unnamed");
+    await palette("name the group");
+    await answer(p, "Roof job");
+    await until(async () => (await file()).nodes.find((n) => n.id === "g")?.label === "Roof job", 8000);
+    expect(await p.$eval(".board-group-label", (e) => e.textContent)).toBe("Roof job");
+    await palette("tidy up the board");
+    await until(async () => {
+      const n = (await file()).nodes;
+      const [a, r] = [n.find((x) => x.id === "a"), n.find((x) => x.id === "r")];
+      return a.x + a.width <= r.x || r.x + r.width <= a.x || a.y + a.height <= r.y || r.y + r.height <= a.y;
+    }, 8000);
+    const g = (await file()).nodes.find((n) => n.id === "g");
+    for (const c of (await file()).nodes.filter((n) => n.id !== "g")) expect(c.x >= g.x && c.y >= g.y && c.x + c.width <= g.x + g.width && c.y + c.height <= g.y + g.height).toBe(true);
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/f43-step4.png` });
+    await p.close();
+  });
+
+  test("a note put on a board brings arrows for its relationships and links; an arrow drawn between two notes is written as a relationship (F44)", async () => {
+    await freshBrowser();
+    const hub = await note("Boards/Extension.md", "# Extension\n\nThe whole job.\n");
+    const quote = await note("Boards/Quote.md", "# Quote\n\nFrom the builder.\n");
+    await note("Boards/Footings.md", "---\npart-of: \"[[Extension]]\"\n---\n# Footings\n\nPriced in the [[Quote]].\n");
+    const b = (await note(
+      "Boards/Job.canvas",
+      boardText([
+        { id: "x", type: "file", file: "Boards/Extension.md", x: 0, y: 0, width: 300, height: 160 },
+        { id: "q", type: "file", file: "Boards/Quote.md", x: 500, y: 0, width: 300, height: 160 },
+      ]),
+    )) as { id: number };
+    const p = await openBoard(b.id);
+    await p.waitForFunction(() => document.querySelectorAll(".board-note .board-body").length === 2);
+    const file = async () => JSON.parse(await stored(b.id)) as { nodes: any[]; edges: any[] };
+
+    // Footings, added from the list, is part of Extension and links to Quote: two arrows.
+    await p.click('.board-toolbar button[aria-label="Add a card"]');
+    await p.waitForSelector(".menu-item");
+    await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".menu-item")].find((m) => m.textContent?.includes("Note or board"))!.click());
+    await p.waitForSelector(".choose input");
+    await p.keyboard.type("Footings");
+    await p.keyboard.press("Enter");
+    await until(async () => (await file()).edges.length === 2, 8000);
+    const f = await file();
+    const card = f.nodes.find((n) => n.file === "Boards/Footings.md").id;
+    expect(f.edges.map((e) => [e.fromNode, e.toNode, e.label ?? null]).sort()).toEqual([[card, "q", null], [card, "x", "Part of"]].sort());
+    await p.waitForFunction(() => [...document.querySelectorAll(".toast")].some((t) => t.textContent?.includes("Drew 2 arrows")));
+
+    // An arrow from Quote to Extension asks what it means; the kind goes into Quote.
+    // (Drawn by dragging in the test above; here by Connect to…, which asks the same.)
+    // The new card lies over part of Quote: click Quote where it shows.
+    const clear = await p.$eval('.react-flow__node[data-id="q"]', (e) => {
+      const r = e.getBoundingClientRect();
+      return { x: r.right - 12, y: r.top + r.height / 3 };
+    });
+    await p.mouse.click(clear.x, clear.y);
+    await p.focus(".board");
+    await p.keyboard.down(MOD);
+    await p.keyboard.press("k");
+    await p.keyboard.up(MOD);
+    await p.waitForSelector(".palette li");
+    await p.keyboard.type("connect to");
+    await p.keyboard.press("Enter");
+    await p.waitForSelector(".choose input");
+    await p.keyboard.type("Extension");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(() => document.querySelector(".modal, [role=dialog]")?.textContent?.includes("How does “Quote” relate to “Extension”?"));
+    await p.keyboard.type("Depends");
+    await p.keyboard.press("Enter");
+    const text = async (id: number) => ((await api(`/vaults/${vaultId}/notes/${id}`)) as { content: string }).content;
+    await until(async () => (await text(quote.id)).includes("depends-on:"), 8000);
+    expect(await text(quote.id)).toMatch(/depends-on: "?\[\[Extension\]\]"?/);
+    await until(async () => (await file()).edges.some((e) => e.fromNode === "q" && e.toNode === "x" && e.label === "Depends on"), 8000);
+    expect(await text(hub.id)).not.toContain("depends");
+    await p.close();
+  });
+
+  // ── F43 step 3: a note beside the board ───────────────────────────────────────────────────
+
+  test("a card's title opens its note beside the board; typing there shows on the card; Close keeps the board (F43)", async () => {
+    await freshBrowser();
+    const n = (await note("Boards/Gate.md", "# Gate\n\nOak, [[Boards/Latch]].\n")) as { id: number };
+    const latch = (await note("Boards/Latch.md", "# Latch\n\nBrass.\n")) as { id: number };
+    const b = (await note("Boards/Side.canvas", boardText([{ id: "g", type: "file", file: "Boards/Gate.md", x: 0, y: 0, width: 360, height: 240 }]))) as { id: number };
+    const p = await openBoard(b.id);
+    await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Oak"));
+    await p.click(".board-note .board-note-open");
+    // The note is on the right, the board is still there, and the address says so.
+    await p.waitForSelector(".beside-note .cm-content");
+    expect(await p.$(".beside-main .board .react-flow__node")).not.toBeNull();
+    expect(p.url()).toBe(`${BASE}/v/${vaultId}/n/${b.id}?open=${n.id}`);
+    await p.waitForSelector(".board-card.beside");
+    // The board is narrower now: the card is brought back into what's left of it.
+    await until(() =>
+      p.evaluate(() => {
+        const c = document.querySelector(".board-card.beside")!.getBoundingClientRect();
+        const b = document.querySelector(".board")!.getBoundingClientRect();
+        return c.left >= b.left && c.right <= b.right && c.top >= b.top && c.bottom <= b.bottom;
+      }),
+    );
+    // The side panel makes way for it.
+    expect(await p.$(".app.right-open")).toBeNull();
+    // Its card isn't written on while the note is open beside it: there's one place to type.
+    await p.click(".board-card.beside .board-body", { count: 2 });
+    await Bun.sleep(300);
+    expect(await p.$(".board-note-edit")).toBeNull();
+    // Typing in the pane shows on the card.
+    await p.waitForSelector(".beside-note .note-body[data-synced]");
+    await p.click(".beside-note .cm-content");
+    await p.keyboard.down(MOD);
+    await p.keyboard.press("End");
+    await p.keyboard.up(MOD);
+    await p.keyboard.type("\nPainted green.");
+    await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Painted green."), { timeout: 15_000 });
+    // ⌘K acts on the note that was typed in last: its commands, not the board's.
+    await p.keyboard.down(MOD);
+    await p.keyboard.press("k");
+    await p.keyboard.up(MOD);
+    await p.waitForSelector(".palette li");
+    await p.keyboard.type("heading 2");
+    expect(await p.$$eval(".palette li", (ls) => ls.some((l) => l.textContent?.includes("Heading 2")))).toBe(true);
+    await p.keyboard.press("Escape");
+    // A link in the note opens beside the board too.
+    await p.click(".beside-note .cm-lp-wikilink:not(.cm-lp-unresolved)");
+    await until(() => p.url() === `${BASE}/v/${vaultId}/n/${b.id}?open=${latch.id}`);
+    await p.waitForFunction(() => document.querySelector(".beside-note .note-title")?.textContent === "Latch");
+    // Back, then Close: the board has the whole width again.
+    await p.goBack();
+    await p.waitForFunction(() => document.querySelector(".beside-note .note-title")?.textContent === "Gate");
+    await p.click('.beside-note button[aria-label="Close this note"]');
+    await p.waitForFunction(() => !document.querySelector(".beside-note"));
+    expect(p.url()).toBe(`${BASE}/v/${vaultId}/n/${b.id}`);
+    expect(await p.$(".board .react-flow__node")).not.toBeNull();
+    // Now the card can be written on again.
+    await p.click(".board-note .board-body", { count: 2 });
+    await p.waitForSelector(".board-note-edit[data-ready] .cm-content");
+    await p.close();
+  });
+
+  test("Open in full leaves the board for the note; on a phone a card's title opens the note in the board's place (F43)", async () => {
+    const n = (await note("Boards/Hinge.md", "# Hinge\n\nTwo of them.\n")) as { id: number };
+    const b = (await note("Boards/Full.canvas", boardText([{ id: "h", type: "file", file: "Boards/Hinge.md", x: 0, y: 0, width: 320, height: 220 }]))) as { id: number };
+    const p = await open(`/v/${vaultId}/n/${b.id}?open=${n.id}`);
+    await p.waitForSelector(".beside-note .cm-content");
+    await p.click('.beside-note button[aria-label="Open in full"]');
+    await until(() => p.url() === `${BASE}/v/${vaultId}/n/${n.id}`);
+    await p.waitForFunction(() => !document.querySelector(".beside-note") && document.querySelector(".note-title")?.textContent === "Hinge");
+    await p.close();
+    const phone = await openBoard(b.id, true);
+    await phone.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Two of them"));
+    await phone.tap(".board-note .board-note-open");
+    await until(() => phone.url() === `${BASE}/v/${vaultId}/n/${n.id}`);
+    await phone.close();
+  });
+
+  test("paste makes a card: a web address a link card, anything else a text card (F43)", async () => {
+    await freshBrowser(); // these tests open a page each (see `launch`)
+    const b = (await note("Boards/Paste.canvas", '{"nodes":[],"edges":[]}')) as { id: number };
+    const p = await open(`/v/${vaultId}/n/${b.id}`);
+    await p.waitForSelector(".board-body-wrap[data-synced] .board-empty");
+    const paste = (text: string) =>
+      p.evaluate((t) => {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", t);
+        const board = document.querySelector<HTMLElement>(".board")!;
+        board.focus();
+        board.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, text);
+    await paste("https://example.com/sheds");
+    await p.waitForSelector(".board-link");
+    await paste("Remember the **felt**\nand the nails");
+    await p.waitForFunction(() => document.querySelector(".board-text .board-body")?.innerHTML.includes("<strong>felt</strong>"));
+    await until(async () => JSON.parse(await stored(b.id)).nodes.length === 2);
+    const kinds = (JSON.parse(await stored(b.id)).nodes as { type: string; url?: string }[]).map((x) => x.type).sort();
+    expect(kinds).toEqual(["link", "text"]);
+    await p.close();
+  });
+
+  test("a note dragged from the file panel onto the board becomes a card where it's dropped (F43)", async () => {
+    await note("Dragme.md", "# Dragme\n\nCarried across.\n");
+    const b = (await note("Boards/Drop.canvas", '{"nodes":[],"edges":[]}')) as { id: number };
+    const p = await open(`/v/${vaultId}/n/${b.id}`);
+    await p.waitForSelector(".board-body-wrap[data-synced] .board-empty");
+    const findRow = () => {
+      const r = [...document.querySelectorAll<HTMLElement>(".tree-row")].find((r) => r.textContent?.trim() === "Dragme")?.getBoundingClientRect();
+      return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+    };
+    await p.waitForFunction(findRow);
+    // The file panel may be long by now: bring the row into view before taking hold of it.
+    await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".tree-row")].find((r) => r.textContent?.trim() === "Dragme")!.scrollIntoView({ block: "center" }));
+    // The row can still be moving (the scroll, or the list arriving a second time): take hold of it
+    // only once it has been in the same place twice running. The drop missed once in ten full runs
+    // (2026-11-25), with no card made; this is the likeliest cause, not a proven one.
+    let from = (await p.evaluate(findRow))!;
+    await until(async () => {
+      await Bun.sleep(100);
+      const now = (await p.evaluate(findRow))!;
+      const still = now.x === from.x && now.y === from.y;
+      from = now;
+      return still;
+    });
+    const pane = (await (await p.$(".react-flow__pane"))!.boundingBox())!;
+    await p.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(from.x + from.width / 2 + 20, from.y + from.height / 2 + 10, { steps: 3 });
+    await p.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2, { steps: 8 });
+    await p.mouse.up();
+    await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Carried across"));
+    await until(async () => JSON.parse(await stored(b.id)).nodes[0]?.file === "Dragme.md");
+    // The note itself stayed where it was.
+    expect(await paths()).toContain("Dragme.md");
+    await p.close();
+  });
+
+  test("related notes as a board: a note in the middle with what it links to and what links to it, arrows labelled; Add related notes steps outwards (in the graph view's place)", async () => {
+    await note("Web/Hub.md", '---\ndepends-on: "[[Spoke]]"\n---\n# Hub\n\nSee [[Rim]].\n');
+    await note("Web/Spoke.md", "# Spoke\n\nOnwards to [[Far side]].\n");
+    await note("Web/Rim.md", "# Rim\n");
+    await note("Web/Tyre.md", "# Tyre\n\nGoes on the [[Hub]].\n");
+    await note("Web/Far side.md", "# Far side\n");
+    const hub = ((await api(`/vaults/${vaultId}/notes`)) as { id: number; path: string }[]).find((n) => n.path === "Web/Hub.md")!;
+    const p = await openNote(hub.id);
+    await p.keyboard.down(MOD);
+    await p.keyboard.press("k");
+    await p.keyboard.up(MOD);
+    await p.waitForSelector(".palette input");
+    await p.keyboard.type("Related notes as a board");
+    await Bun.sleep(150);
+    await p.keyboard.press("Enter");
+    await p.waitForSelector(".board-body-wrap[data-synced] .react-flow__node");
+    const board = ((await api(`/vaults/${vaultId}/notes`)) as { id: number; path: string }[]).find((n) => n.path === "Web/Hub (related).canvas")!;
+    expect(board).toBeTruthy();
+    await p.waitForFunction((id) => location.pathname.endsWith(`/n/${id}`), {}, board.id);
+    const read = async () => JSON.parse(await stored(board.id)) as { nodes: { id: string; file: string; x: number }[]; edges: { fromNode: string; toNode: string; label?: string }[] };
+    let b = await read();
+    const at = (file: string) => b.nodes.find((n) => n.file === file)!;
+    expect(b.nodes.map((n) => n.file).sort()).toEqual(["Web/Hub.md", "Web/Rim.md", "Web/Spoke.md", "Web/Tyre.md"]);
+    expect(at("Web/Spoke.md").x).toBeGreaterThan(at("Web/Hub.md").x); // what it leads to, on the right
+    expect(at("Web/Tyre.md").x).toBeLessThan(at("Web/Hub.md").x); // what leads to it, on the left
+    const says = () => b.edges.map((e) => `${b.nodes.find((n) => n.id === e.fromNode)!.file} >${e.label ? ` ${e.label} >` : ""} ${b.nodes.find((n) => n.id === e.toNode)!.file}`).sort();
+    expect(says()).toEqual(["Web/Hub.md > Depends on > Web/Spoke.md", "Web/Hub.md > Web/Rim.md", "Web/Tyre.md > Web/Hub.md"]);
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/related-board.png` });
+
+    // A step further out: Spoke's card, Add related notes.
+    await p.waitForFunction(() => [...document.querySelectorAll(".react-flow__node")].some((n) => n.textContent?.includes("Onwards to")));
+    const spoke = await p.evaluate(() => {
+      const r = [...document.querySelectorAll<HTMLElement>(".react-flow__node")].find((n) => n.textContent?.includes("Onwards to"))!.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    });
+    await p.mouse.click(spoke.x + spoke.w / 2, spoke.y + spoke.h - 10); // on the card's text, below its title
+    await p.waitForSelector('.board-toolbar button[aria-label="Add related notes"]');
+    await p.click('.board-toolbar button[aria-label="Add related notes"]');
+    await until(async () => (await read()).nodes.length === 5);
+    await until(async () => (await read()).edges.length === 4);
+    b = await read();
+    expect(says()).toContain("Web/Spoke.md > Web/Far side.md");
+    // Asked again, there's nothing more to bring; and the board opens again rather than being made twice.
+    await p.click('.board-toolbar button[aria-label="Add related notes"]');
+    await p.waitForFunction(() => [...document.querySelectorAll(".toast")].some((t) => t.textContent?.includes("is on the board already")));
+    expect((await api(`/vaults/${vaultId}/notes/${hub.id}/related-board`, {})).made).toBe(false);
+    await p.close();
+  });
+
+  test("the card library: find a note and put it on the board with + or by dragging; one already there is ticked and shown (F43 step 7)", async () => {
+    await note("Library/Lintel.md", "# Lintel\n\nOver the door.\n");
+    await note("Library/Lathe.md", "# Lathe\n\nIn the shed.\n");
+    const b = (await note("Boards/Library.canvas", '{"nodes":[],"edges":[]}')) as { id: number };
+    const p = await open(`/v/${vaultId}/n/${b.id}`);
+    await p.waitForSelector(".board-body-wrap[data-synced] .board-empty");
+    await p.evaluate(() => localStorage.removeItem("cp:boardLibrary"));
+    expect(await p.$(".board-library")).toBeNull();
+    await p.click('.board-toolbar button[aria-label="Card library"]');
+    await p.waitForSelector(".board-library li");
+    const rows = () => p.$$eval(".board-library li", (ls) => ls.map((l) => [l.getAttribute("data-path"), l.classList.contains("on")]));
+    expect((await rows()).map((r) => r[0])).not.toContain("Boards/Library.canvas"); // not itself
+
+    // Find one, and + puts it on the board; its row is ticked.
+    await p.type('.board-library input[type="search"]', "lintel");
+    await until(async () => (await rows()).length === 1);
+    expect(await rows()).toEqual([["Library/Lintel.md", false]]);
+    await p.click('.board-library li button[aria-label="Put Lintel on the board"]');
+    await p.waitForFunction(() => document.querySelector(".board-note .board-body")?.textContent?.includes("Over the door"));
+    await until(async () => JSON.parse(await stored(b.id)).nodes[0]?.file === "Library/Lintel.md");
+    await until(async () => (await rows())[0]?.[1] === true);
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/board-library.png` });
+    // Chosen again, it's shown on the board (selected), not added twice.
+    await p.click(".board-library li.on .board-library-name");
+    await p.waitForSelector(".react-flow__node.selected");
+    expect(JSON.parse(await stored(b.id)).nodes).toHaveLength(1);
+
+    // Not on this board: the rest. Dragged onto the board, one becomes a card where it's let go.
+    await p.evaluate(() => {
+      const i = document.querySelector<HTMLInputElement>('.board-library input[type="search"]')!;
+      i.focus();
+      i.select();
+    });
+    await p.keyboard.type("la");
+    await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".board-library .segmented button")].find((x) => x.textContent?.trim() === "Not on this board")!.click());
+    await until(async () => (await rows()).length > 0 && (await rows()).every((r) => r[1] === false));
+    expect((await rows()).map((r) => r[0])).toContain("Library/Lathe.md");
+    await p.evaluate(() => {
+      const row = document.querySelector<HTMLElement>('.board-library li[data-path="Library/Lathe.md"]')!;
+      const pane = document.querySelector<HTMLElement>(".react-flow__pane")!;
+      const at = pane.getBoundingClientRect();
+      const dt = new DataTransfer();
+      row.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: dt }));
+      const where = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: at.x + 200, clientY: at.y + at.height - 150 };
+      pane.dispatchEvent(new DragEvent("dragover", where));
+      pane.dispatchEvent(new DragEvent("drop", where));
+    });
+    await until(async () => JSON.parse(await stored(b.id)).nodes.some((n: { file?: string }) => n.file === "Library/Lathe.md"));
+    expect(JSON.parse(await stored(b.id)).nodes).toHaveLength(2);
+    // Open stays open after a reload; the ✕ closes it.
+    await p.reload({ waitUntil: "load" });
+    await p.waitForSelector(".board-library li");
+    await p.click('.board-library button[aria-label="Close the card library"]');
+    await until(async () => (await p.$(".board-library")) === null);
+    await p.close();
+  });
+
+  test("shapes: + → Shape adds a text card drawn as one; Arrange → Shape changes it; the file keeps `shape` (F43 step 7)", async () => {
+    const b = (await note("Boards/Shapes.canvas", boardText([{ id: "t", type: "text", text: "Ship it?", x: 0, y: 0, width: 220, height: 120 }]))) as { id: number };
+    const p = await openBoard(b.id);
+    const menu = async (button: string, ...path: string[]) => {
+      await p.click(`.board-toolbar button[aria-label="${button}"]`);
+      for (const label of path) {
+        await p.waitForFunction((t) => [...document.querySelectorAll(".menu-item")].some((x) => x.textContent?.trim() === t), {}, label);
+        await p.evaluate((t) => [...document.querySelectorAll<HTMLElement>(".menu-item")].find((x) => x.textContent?.trim() === t)!.click(), label);
+      }
+    };
+    const nodes = async () => JSON.parse(await stored(b.id)).nodes as { id: string; type: string; text?: string; shape?: string }[];
+
+    // The card that's there becomes a diamond, then a plain card again.
+    await p.click(".react-flow__node .board-text");
+    await p.waitForSelector(".react-flow__node.selected");
+    await menu("Arrange", "Shape", "Diamond");
+    await p.waitForSelector(".board-text.board-shape-diamond");
+    await until(async () => (await nodes())[0]!.shape === "diamond");
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/board-shapes.png` });
+    await menu("Arrange", "Shape", "Rectangle");
+    await until(async () => (await nodes())[0]!.shape === undefined);
+    expect(await p.$(".board-shape")).toBeNull();
+
+    // A new ellipse, ready to write on.
+    await menu("Add a card", "Shape", "Ellipse");
+    await p.waitForSelector(".board-shape-ellipse .board-text-edit");
+    await p.keyboard.type("Start");
+    await p.click(".react-flow__pane", { offset: { x: 30, y: 400 } });
+    await until(async () => (await nodes()).some((n) => n.shape === "ellipse" && n.text === "Start"));
+    expect(await p.$eval(".board-shape-ellipse", (e) => getComputedStyle(e).borderTopLeftRadius)).toBe("50%");
+    expect(await p.$eval(".board-shape-ellipse", (e) => e.getAttribute("aria-label"))).toBe("Ellipse: Start");
+    await p.close();
+  });
+
+  test("a PDF's card shows its words by page; words picked on it become a highlight card joined to it, with Undo (F43 step 7)", async () => {
+    // A one-page PDF saying "Boiler service due in March", made by hand.
+    const PDF = `%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj
+4 0 obj<</Length 52>>stream
+BT /F1 12 Tf 10 50 Td (Boiler service due in March) Tj ET
+endstream endobj
+5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+trailer<</Root 1 0 R>>
+%%EOF`;
+    const form = new FormData();
+    form.append("file", new File([PDF], "Certificate.pdf", { type: "application/pdf" }));
+    form.append("folder", "attachments");
+    const up = (await (await fetch(`${BASE}/api/vaults/${vaultId}/files`, { method: "POST", body: form, headers: { cookie, origin: BASE } })).json()) as { path: string };
+    const b = (await note("Boards/Reading.canvas", boardText([{ id: "pdf", type: "file", file: up.path, x: 0, y: 0, width: 420, height: 320 }]))) as { id: number };
+    const p = await openBoard(b.id);
+    await p.waitForSelector(".board-pdf .board-pdf-text section[data-page='1'] p");
+    expect(await p.$eval(".board-pdf .board-pdf-text", (e) => e.textContent)).toContain("Page 1Boiler service due in March");
+    expect(await p.$eval(".board-pdf .board-note-open", (a) => a.getAttribute("href"))).toContain("Certificate.pdf");
+    expect(await p.$(".board-highlight-make")).toBeNull(); // nothing picked yet
+
+    // Pick "service due" on the page, as a drag across the words would.
+    await p.evaluate(() => {
+      const text = document.querySelector(".board-pdf-text section p")!.firstChild!;
+      const at = text.textContent!.indexOf("service due");
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + "service due".length);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.querySelector(".board-pdf-text")!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    });
+    await p.waitForSelector(".board-highlight-make");
+    if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/board-pdf.png` });
+    await p.click(".board-highlight-make");
+    await until(async () => JSON.parse(await stored(b.id)).nodes.length === 2);
+    const board = JSON.parse(await stored(b.id));
+    const card = board.nodes.find((n: { type: string }) => n.type === "text");
+    expect(card.text).toBe(`> service due\n\n[Certificate.pdf, page 1](<${up.path}>)`);
+    expect(card).toMatchObject({ color: "3", x: 500, y: 0 });
+    expect(board.edges).toMatchObject([{ fromNode: card.id, toNode: "pdf", label: "from" }]);
+    await p.waitForFunction(() => document.querySelector(".board-text .board-body")?.textContent?.includes("service due"));
+    // A second one goes under the first, not on top of it.
+    await p.evaluate(() => {
+      const text = document.querySelector(".board-pdf-text section p")!.firstChild!;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 6);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.querySelector(".board-pdf-text")!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    });
+    await p.waitForSelector(".board-highlight-make");
+    await p.click(".board-highlight-make");
+    await until(async () => JSON.parse(await stored(b.id)).nodes.length === 3);
+    const second = JSON.parse(await stored(b.id)).nodes.find((n: { type: string; id: string }) => n.type === "text" && n.id !== card.id);
+    expect(second.text).toStartWith("> Boiler");
+    expect(second.y).toBeGreaterThanOrEqual(card.y + card.height);
+    // Undo takes the card and its arrow away together.
+    await clickToast(p, "Undo");
+    await until(async () => JSON.parse(await stored(b.id)).nodes.length === 2 && JSON.parse(await stored(b.id)).edges.length === 1);
     await p.close();
   });
 });
@@ -5034,82 +6064,344 @@ describe("the explorer (F42)", () => {
     }
   });
 
-  test("the map: boxes from part-of; dragging a note into another box puts it there, with Undo; Arrange switches", async () => {
-    const v = (await api("/vaults", { name: "Map test" })).id as number;
-    const make = async (path: string, content: string) => ((await api(`/vaults/${v}/notes`, { path, content })) as { id: number }).id;
-    await make("House.md", "# House");
-    await make("Garden.md", "---\npart-of: \"[[House]]\"\n---\n# Garden");
-    await make("Kitchen.md", "---\npart-of: \"[[House]]\"\n---\n# Kitchen");
-    const tiles = await make("Tiles.md", "---\npart-of: \"[[Kitchen]]\"\n---\n# Tiles");
-    await make("Plan.md", "---\npart-of: \"[[Kitchen]]\"\n---\n# Plan");
-    await make("Shed.md", "---\npart-of: \"[[Garden]]\"\n---\n# Shed");
-    await make("Stray.md", "# Stray");
-    const p = await open(`/v/${v}/map`);
+  test("knowledge fields (F44): Settings adds them to a type after a preview; a note of the type offers them, with provenance as two menus; Undo", async () => {
+    const v = (await api("/vaults", { name: "Knowledge test" })).id as number;
+    await api(`/vaults/${v}/notes`, { path: "Types/Fact.md", content: "---\nicon: file\ncolour: grey\nproperties:\n  - name: seen\n    kind: date\n---\n# {{title}}\n" });
+    const fact = (await api(`/vaults/${v}/notes`, { path: "Boiler.md", content: "---\ntype: Fact\n---\n# Boiler\n\nA combi.\n" })) as { id: number };
+    const p = await open(`/v/${v}`);
     try {
-      await p.waitForSelector(".map-area");
-      const areas = await p.$$eval(".map-area .map-head .map-title", (t) => t.map((x) => x.textContent).sort());
-      expect(areas).toEqual(["Garden", "House", "Kitchen"]);
-      expect(await p.$eval(".map-strip", (e) => e.textContent)).toContain("Not in anything yet");
-      if (process.env.UI_SHOTS) await p.screenshot({ path: `${process.env.UI_SHOTS}/map.png` });
-      const centre = async (sel: string) => {
-        const b = (await (await p.$(sel))!.boundingBox())!;
-        return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      await (await p.waitForSelector('.vault-switch button[aria-label="Settings"]'))!.click();
+      const button = async (t: string) => {
+        await p.waitForFunction((x) => [...document.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent?.trim() === x), {}, t);
+        await p.evaluate((x) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === x)!.click(), t);
       };
-      const a = await centre(`.map-card[data-id="${tiles}"]`);
-      const garden = await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".map-area")].find((e) => e.querySelector(".map-title")?.textContent === "Garden")!.dataset.id);
-      const t = await centre(`.map-area[data-id="${garden}"] .map-head`);
-      await p.mouse.move(a.x, a.y);
-      await p.mouse.down();
-      for (let i = 1; i <= 12; i++) await p.mouse.move(a.x + ((t.x - a.x) * i) / 12, a.y + ((t.y + 30 - a.y) * i) / 12);
-      await p.waitForSelector(".map-tip");
-      expect(await p.$eval(".map-tip", (e) => e.textContent)).toBe("Put in Garden");
-      await p.mouse.up();
-      const partOf = async () => ((await api(`/vaults/${v}/notes/${tiles}`)) as { frontmatter: Record<string, unknown> }).frontmatter["part-of"];
-      await until(async () => (await partOf()) === "[[Garden]]");
-      await clickToast(p, "Undo");
-      await until(async () => (await partOf()) === "[[Kitchen]]");
-      // Relationships here: every place and line as a sentence (F42 step 6).
-      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".map-ctl button")].find((b) => b.textContent?.includes("Lines"))!.click());
-      await p.waitForSelector(".menu-item");
-      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".menu-item")].find((b) => b.textContent?.includes("Relationships here"))!.click());
-      await p.waitForSelector(".map-sentences");
-      expect(await p.$eval(".map-sentences", (e) => e.textContent)).toContain("Tiles is in Kitchen");
-      await p.keyboard.press("Escape");
-      await until(async () => !(await p.$(".map-sentences")));
-      // Arrange off keeps everything where it is, and saves where that is.
-      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".map-ctl button")].find((b) => b.textContent?.includes("Arrange"))!.click());
-      await until(async () => ((await api(`/vaults/${v}/map`)) as { items: { x: number | null }[] }).items.some((i) => i.x !== null));
-      expect(await p.$eval(".map-ctl button[aria-pressed]", (b) => b.getAttribute("aria-pressed"))).toBe("false");
-      // A box opens as a map of its own: only it and what's in it.
-      const kitchen = await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".map-area")].find((e) => e.querySelector(".map-title")?.textContent === "Kitchen")!.dataset.id);
-      await p.evaluate((u) => (history.pushState(null, "", u), window.dispatchEvent(new Event("popstate"))), `/v/${v}/map?box=${kitchen}`);
-      await until(async () => JSON.stringify(await p.$$eval(".map-area .map-head .map-title", (t) => t.map((x) => x.textContent))) === JSON.stringify(["Kitchen"]));
-      expect(await p.$eval(".graph-scope", (e) => e.textContent)).toContain("Kitchen");
+      await button("Add them to one type…");
+      await p.waitForSelector(".hubs-preview");
+      expect(await p.$eval(".hubs-preview li", (e) => e.textContent)).toContain("Fact gains description, status, sources, stale_after, provenance");
+      await button("Add to 1 type");
+      const names = async () => ((await api(`/vaults/${v}/types`)).types as { name: string; properties: { name: string }[] }[]).find((t) => t.name === "Fact")!.properties.map((x) => x.name);
+      await until(async () => (await names()).length === 6);
+      expect(await names()).toEqual(["seen", "description", "status", "sources", "stale_after", "provenance"]);
+      await p.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Take the fields back off"));
+
+      // A note of the type offers them; provenance is two menus that write one small map.
+      const n = await open(`/v/${v}/n/${fact.id}`);
+      await n.waitForSelector('.prop-row[data-key="provenance"].prop-ghost .prop-pair select');
+      expect(await n.$$eval('.prop-row[data-key="status"] select option', (o) => o.map((x) => x.textContent))).toEqual(["—", "draft", "stable", "deprecated"]);
+      await n.select('.prop-row[data-key="provenance"] select[aria-label="Confidence"]', "medium");
+      await n.waitForSelector('.prop-row[data-key="provenance"]:not(.prop-ghost) select[aria-label="Kind of source"]');
+      await n.select('.prop-row[data-key="provenance"] select[aria-label="Kind of source"]', "secondary");
+      const text = async () => ((await api(`/vaults/${v}/notes/${fact.id}`)) as { content: string }).content;
+      await until(async () => (await text()).includes("provenance:\n  confidence: medium\n  source: secondary\n"), 8000);
+      await n.close();
+
+      // Undo: the type loses the fields; the note keeps what it says.
+      await button("Take the fields back off");
+      await until(async () => (await names()).length === 1);
+      expect(await text()).toContain("confidence: medium");
     } finally {
-      await p.evaluate((x) => localStorage.removeItem(`cp:map:arrange:${x}`), v);
       await p.close();
     }
   });
 
-  test("Settings turns boards into boxes after a preview, and Put the boards back undoes it", async () => {
-    const v = (await api("/vaults", { name: "Board test" })).id as number;
-    const plan = (await api(`/vaults/${v}/notes`, { path: "Plan.md", content: "# Plan" })) as { id: number };
-    await api(`/vaults/${v}/notes`, { path: "Ideas.canvas", content: JSON.stringify({ nodes: [{ id: "a", type: "file", file: "Plan.md", x: 0, y: 0, width: 200, height: 60 }], edges: [] }) });
+  test("boxes to boards (F43 step 6): Settings makes a board for each box after a preview, with Undo; Open as board opens a box's board; the map has gone", async () => {
+    const v = (await api("/vaults", { name: "Box test" })).id as number;
+    const make = async (path: string, content: string) => ((await api(`/vaults/${v}/notes`, { path, content })) as { id: number }).id;
+    const house = await make("House.md", "# House");
+    await make("Garden.md", '---\npart-of: "[[House]]"\n---\n# Garden');
+    await make("Kitchen.md", '---\npart-of: "[[House]]"\n---\n# Kitchen');
+    await make("Tiles.md", '---\npart-of: "[[Kitchen]]"\n---\n# Tiles');
+    const boards = async () => ((await api(`/vaults/${v}/notes`)) as { id: number; path: string }[]).filter((n) => n.path.endsWith(".canvas"));
     const p = await open(`/v/${v}`);
     try {
       await (await p.waitForSelector('.vault-switch button[aria-label="Settings"]'))!.click();
-      const button = (t: string) => p.waitForFunction((x) => [...document.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent?.trim() === x), {}, t).then(() => p.evaluate((x) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === x)!.click(), t));
-      await button("Turn boards into boxes…");
+      const button = (t: string) =>
+        p
+          .waitForFunction((x) => [...document.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent?.trim() === x), {}, t)
+          .then(() => p.evaluate((x) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === x)!.click(), t));
+      await button("Turn boxes into boards…");
       await p.waitForSelector(".hubs-preview");
-      expect(await p.$eval(".hubs-preview", (e) => e.textContent)).toContain("Ideas becomes the box Ideas");
-      await button("Convert 1 board");
-      const partOf = async () => ((await api(`/vaults/${v}/notes/${plan.id}`)) as { frontmatter: Record<string, unknown> }).frontmatter["part-of"];
-      await until(async () => (await partOf()) === "[[Ideas]]");
-      await button("Put the boards back");
-      await until(async () => !(await partOf()));
-      await until(async () => ((await api(`/vaults/${v}/notes`)) as { path: string }[]).some((n) => n.path === "Ideas.canvas"));
+      expect(await p.$eval(".hubs-preview", (e) => e.textContent)).toContain("House gets the board House: 2 notes as cards, 1 box inside it as group");
+      if (process.env.REVIEW_SHOTS) await p.screenshot({ path: `${process.env.REVIEW_SHOTS}/boxes-to-boards.png` });
+      await button("Make 1 board");
+      await until(async () => (await boards()).length === 1);
+      // Done, the offer goes and its Undo is there; taking the boards away brings the offer back.
+      await button("Take the new boards away");
+      await until(async () => (await boards()).length === 0);
+      await p.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Turn boxes into boards…"));
     } finally {
       await p.close();
+    }
+
+    // Open as board, from the box's own menu: its board is made and opened.
+    const q = await open(`/v/${v}/n/${house}`);
+    try {
+      await q.waitForSelector(".cm-content");
+      await q.keyboard.down(MOD);
+      await q.keyboard.press("k");
+      await q.keyboard.up(MOD);
+      await q.waitForSelector(".palette input");
+      await q.keyboard.type("Open as board");
+      await Bun.sleep(150);
+      await q.keyboard.press("Enter");
+      await until(async () => (await boards()).length === 1);
+      const board = (await boards())[0]!;
+      await q.waitForFunction((id) => location.pathname.endsWith(`/n/${id}`), {}, board.id);
+      await q.waitForSelector(".board-shell");
+      // The map has gone from ⌘K, and its old address shows the collection, not an error.
+      await q.keyboard.down(MOD);
+      await q.keyboard.press("k");
+      await q.keyboard.up(MOD);
+      await q.waitForSelector(".palette input");
+      await q.keyboard.type("The map");
+      await Bun.sleep(150);
+      expect(await q.$$eval(".palette [role=option], .palette li", (els) => els.map((e) => e.textContent ?? "").filter((t) => /^The map$|Open as map/.test(t.trim())))).toEqual([]);
+      await q.keyboard.press("Escape");
+      await q.goto(`${BASE}/v/${v}/map`, { waitUntil: "load" });
+      await q.waitForSelector(".sidebar");
+      expect(await q.$(".map-view, .map")).toBeNull();
+    } finally {
+      await q.close();
+    }
+  });
+});
+
+describe("Listen (F47)", () => {
+  /** A stand-in for the browser's speech: it records what it's asked to say, and "says" each
+   *  sentence in `cpSpeakMs` milliseconds. Novelty and enhanced voices, to see them sorted. */
+  const fakeSpeech = () => {
+    const w = window as unknown as { cpSaid: { text: string; voice?: string; rate: number }[]; cpSpeakMs: number };
+    w.cpSaid = [];
+    w.cpSpeakMs = 60;
+    type U = { text: string; rate: number; voice: { voiceURI: string } | null; lang: string; onend?: () => void; onerror?: (e: { error: string }) => void };
+    let current: U | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const voices = [
+      { voiceURI: "Samantha", name: "Samantha", lang: "en-US", default: true },
+      { voiceURI: "com.apple.speech.synthesis.voice.Bells", name: "Bells", lang: "en-US", default: false },
+      { voiceURI: "com.apple.voice.enhanced.en-GB.Daniel", name: "Daniel", lang: "en-GB", default: false },
+    ];
+    (window as unknown as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = class {
+      rate = 1;
+      voice = null;
+      lang = "";
+      constructor(public text: string) {}
+    };
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        getVoices: () => voices,
+        speak(u: U) {
+          w.cpSaid.push({ text: u.text, voice: u.voice?.voiceURI, rate: u.rate });
+          current = u;
+          timer = setTimeout(() => current === u && ((current = null), u.onend?.()), w.cpSpeakMs);
+        },
+        cancel() {
+          clearTimeout(timer);
+          const u = current;
+          current = null;
+          u?.onerror?.({ error: "interrupted" });
+        },
+        addEventListener() {},
+      },
+    });
+  };
+  const said = (p: Page) => p.evaluate(() => (window as unknown as { cpSaid: { text: string; voice?: string; rate: number }[] }).cpSaid);
+  const where = (p: Page) => p.$eval(".listen-where", (e) => e.textContent ?? "");
+
+  test("the toolbar's Listen reads the note a sentence at a time, marked as it goes; pause, skip, speed, stop, and the next Listen starts where it stopped", async () => {
+    const n = await note("Listen test.md", "---\nstatus: draft\n---\n# Listen test\n\nFirst sentence here. Second one.\n\n- An item\n\n| A | B |\n|---|---|\n| Units | £4 |\n");
+    const p = await openNote(n.id);
+    try {
+      await p.evaluateOnNewDocument(fakeSpeech);
+      await p.reload({ waitUntil: "load" });
+      await p.waitForSelector(".note-body[data-synced]");
+      await until(async () => (await content(p)).includes("Second one"));
+      await p.evaluate(() => ((window as unknown as { cpSpeakMs: number }).cpSpeakMs = 300));
+      await p.click('button[aria-label="Listen"]');
+      await p.waitForSelector(".listen-bar");
+      // The sentence being said is marked in the editor.
+      await p.waitForFunction(() => document.querySelector(".cm-spoken")?.textContent === "First sentence here.");
+      await until(async () => (await said(p)).length >= 5, 8000);
+      const first = await said(p);
+      // The title isn't said twice (the note opens with it); properties, the table's header and marks aren't said.
+      expect(first.map((s) => s.text)).toEqual(["Listen test", "First sentence here.", "Second one.", "An item", "Units: £4."]);
+      // The best voice first: Daniel (Enhanced); Bells, a novelty voice, isn't offered.
+      expect(first[0]!.voice).toBe("com.apple.voice.enhanced.en-GB.Daniel");
+      expect(await p.$$eval(".listen-voice option", (o) => o.map((x) => x.textContent))).toEqual(["Daniel (Enhanced)", "Samantha"]);
+      // At the end it stops, ready to start again from the top.
+      await p.waitForSelector('.listen-bar button[aria-label="Play"]');
+      expect(await where(p)).toBe("1 of 5");
+      expect(await p.$(".cm-spoken")).toBeNull();
+      // The cursor wasn't moved to the top, where it would show the properties as YAML.
+      expect(await p.$(".cm-lp-props")).not.toBeNull();
+
+      // Play, pause on the first sentence, skip on one, a faster speed, play: that sentence, faster.
+      await p.evaluate(() => ((window as unknown as { cpSpeakMs: number }).cpSpeakMs = 5000));
+      await p.click('.listen-bar button[aria-label="Play"]');
+      await p.waitForSelector('.listen-bar button[aria-label="Pause"]');
+      await p.click('.listen-bar button[aria-label="Pause"]');
+      await p.waitForSelector('.listen-bar button[aria-label="Play"]');
+      await p.click('.listen-bar button[aria-label="On a sentence"]');
+      expect(await where(p)).toBe("2 of 5");
+      await p.select(".listen-speed", "1.5");
+      await p.click('.listen-bar button[aria-label="Play"]');
+      await until(async () => (await said(p)).at(-1)?.text === "First sentence here.");
+      expect((await said(p)).at(-1)!.rate).toBe(1.5);
+
+      // Stop: the bar goes, and the cursor is left at that sentence, so Listen starts there again.
+      await p.click('.listen-bar button[aria-label="Stop listening"]');
+      await p.waitForSelector(".listen-bar", { hidden: true });
+      const count = (await said(p)).length;
+      await p.click('button[aria-label="Listen"]');
+      await until(async () => (await said(p)).length > count);
+      expect((await said(p))[count]!.text).toBe("First sentence here.");
+
+      // ⌥L stops it too.
+      await p.keyboard.down("Alt");
+      await p.keyboard.press("KeyL");
+      await p.keyboard.up("Alt");
+      await p.waitForSelector(".listen-bar", { hidden: true });
+
+      // In the reading view the sentence is marked too, without changing the page.
+      await p.click('.view-modes button[title="Reading view"]');
+      await p.waitForSelector(".pane.preview");
+      await p.click('button[aria-label="Listen"]');
+      await p.waitForFunction(() => {
+        const h = (CSS as unknown as { highlights: Map<string, { forEach(f: (r: Range) => void): void }> }).highlights.get("cp-spoken");
+        let text = "";
+        h?.forEach((r) => (text = r.toString()));
+        return text === "First sentence here.";
+      });
+      await p.click('.listen-bar button[aria-label="Stop listening"]');
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("on a phone the header keeps its room: Listen is first in the ⋯ menu, and reads the note", async () => {
+    const n = await note("Listen phone with a long title to fill the header.md", "Words to read.\n");
+    const p = await openNote(n.id, true);
+    try {
+      await p.evaluateOnNewDocument(fakeSpeech);
+      await p.reload({ waitUntil: "load" });
+      await p.waitForSelector(".note-body[data-synced]");
+      expect(await p.$('.note-actions button[aria-label="Listen"]')).toBeNull();
+      await p.click('button[aria-label="More"]');
+      await p.waitForSelector(".menu-item");
+      expect(await p.$eval(".menu-item", (b) => b.textContent)).toContain("Listen: read aloud");
+      await p.click(".menu-item");
+      await p.waitForSelector(".listen-bar");
+      await until(async () => (await said(p)).some((s) => s.text === "Words to read."));
+      // The bar fits the phone's width.
+      expect(await p.$eval(".listen-bar", (e) => e.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+    } finally {
+      await p.close();
+    }
+  });
+
+  test("Record with Kokoro (⋯ → Share & export): says what's needed with no helper; with one, the voice, a sample and the options, then the recording is saved to Listen/ and played from the top of the note; recording again replaces it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "do-notes-speak-ui-"));
+    const was = { home: process.env.DO_NOTES_AGENT_HOME, config: process.env.DO_NOTES_AGENT_CONFIG };
+    process.env.DO_NOTES_AGENT_HOME = dir;
+    process.env.DO_NOTES_AGENT_CONFIG = join(dir, "agent-helper.json");
+    const seenFile = join(dir, "seen.jsonl");
+    const n = await note("Kokoro test.md", "---\nstatus: draft\n---\nThe quartz is ordered. The tiles are not.\n\n| Item | Cost |\n|---|---|\n| Units | £4 |\n");
+    let helper: ReturnType<typeof serveAgentHelper> | null = null;
+    const p = await openNote(n.id);
+    const openDialog = async () => {
+      await p.click('button[aria-label="More"]');
+      await p.waitForSelector(".menu-item");
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".menu-item")].find((b) => b.textContent?.includes("Share & export"))!.click());
+      await p.waitForFunction(() => [...document.querySelectorAll(".menu-item")].some((b) => b.textContent?.includes("Record with Kokoro…")));
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".menu-item")].find((b) => b.textContent?.includes("Record with Kokoro…"))!.click());
+      await p.waitForSelector(".record-dialog");
+    };
+    const seen = () => (existsSync(seenFile) ? readFileSync(seenFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+    try {
+      // No helper on this Mac: what's needed, and the way to Settings.
+      await openDialog();
+      await p.waitForSelector('.record-dialog[data-phase="none"]');
+      expect(await p.$eval(".record-dialog", (e) => e.textContent)).toContain("No agent helper answered");
+      await p.keyboard.press("Escape");
+      await p.waitForSelector(".record-dialog", { hidden: true });
+
+      helper = serveAgentHelper(
+        {
+          port: 4761,
+          code: "WXYZ-2345",
+          paired: {},
+          agents: [
+            { id: "fake", name: "Fake agent", command: process.execPath, args: [join(import.meta.dir, "..", "fakeAcpAgent.ts")] },
+            { id: "kokoro", name: "Kokoro", kind: "speech", command: process.execPath, args: [join(import.meta.dir, "..", "fakeSpeaker.ts")], env: { FAKE_SPEAK_SEEN: seenFile } },
+          ],
+        },
+        4761,
+      );
+      await p.evaluate(
+        () =>
+          new Promise<void>((res, rej) => {
+            const ws = new WebSocket("ws://127.0.0.1:4761/agent");
+            ws.onopen = () => ws.send(JSON.stringify({ t: "pair", code: "WXYZ-2345" }));
+            ws.onmessage = (e) => {
+              const m = JSON.parse(String(e.data));
+              if (m.t === "paired") (localStorage.setItem("cp:agent-token", m.token), ws.close(), res());
+              else if (m.t === "error") rej(new Error(m.message));
+            };
+          }),
+      );
+      await p.reload();
+      await p.waitForSelector(".note-body[data-synced]");
+      await openDialog();
+      await p.waitForSelector('.record-dialog[data-phase="ready"]');
+      // Emma by default; British voices first, best grade first.
+      expect(await p.$eval("#record-voice", (e) => (e as HTMLSelectElement).value)).toBe("bf_emma");
+      expect(await p.$$eval("#record-voice option", (o) => o.map((x) => x.textContent))).toEqual(["Emma · B-", "George · C", "Heart · A"]);
+      expect(await p.$eval(".record-estimate", (e) => e.textContent)).toMatch(/^Under a minute of audio, under 1 MB\. It takes under a minute to make on this Mac\.$/);
+      // A sample, in the chosen voice.
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".record-dialog button")].find((b) => b.textContent?.includes("Sample"))!.click());
+      await until(() => seen().some((m) => m.t === "sample" && m.voice === "bf_emma" && m.text === "The quartz is ordered."));
+      // Faster, without the table, then Record.
+      await p.select("#record-speed", "1.1");
+      await p.evaluate(() => [...document.querySelectorAll<HTMLLabelElement>(".record-dialog label")].find((l) => l.textContent?.includes("Tables"))!.querySelector("input")!.click());
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".record-dialog .dialog-actions button")].find((b) => b.textContent === "Record")!.click());
+      await p.waitForSelector(".record-dialog", { hidden: true });
+      const rec = seen().find((m) => m.t === "record");
+      expect(rec).toMatchObject({ voice: "bf_emma", speed: 1.1, kbps: 64 });
+      expect(rec.sentences.map((s: { text: string }) => s.text)).toEqual(["Kokoro test", "The quartz is ordered.", "The tiles are not."]);
+      // The player under the properties, saved in Listen/.
+      await until(async () => (await api(`/vaults/${vaultId}/notes/${n.id}`)).content.startsWith("---\nstatus: draft\n---\n![[Listen/Kokoro test.m4a]]\n\nThe quartz"));
+      await p.waitForSelector('audio[src*="Kokoro%20test.m4a"], audio[src*="Kokoro test.m4a"]');
+      const first = await p.evaluate(() => fetch(`/api/vaults/${location.pathname.split("/")[2]}/files?path=${encodeURIComponent("Listen/Kokoro test.m4a")}`).then((r) => r.text()));
+      expect(first).toStartWith("fake m4a bf_emma 1.1 3 ");
+
+      // Again: it says so, and replaces the file rather than adding a second.
+      await openDialog();
+      await p.waitForSelector('.record-dialog[data-phase="ready"]');
+      expect(await p.$eval(".record-estimate", (e) => e.textContent)).toContain("It replaces this note's recording.");
+      await p.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>(".record-dialog .dialog-actions button")].find((b) => b.textContent === "Record again")!.click());
+      await p.waitForSelector(".record-dialog", { hidden: true });
+      await until(async () => (await p.evaluate(() => fetch(`/api/vaults/${location.pathname.split("/")[2]}/files?path=${encodeURIComponent("Listen/Kokoro test.m4a")}`, { cache: "no-store" }).then((r) => r.text()))) !== first);
+      const content = (await api(`/vaults/${vaultId}/notes/${n.id}`)).content as string;
+      expect(content.split("![[Listen/Kokoro test.m4a]]").length).toBe(2);
+      // No second file (asked from here, not the page, whose console would log the 404).
+      expect((await fetch(`${BASE}/api/vaults/${vaultId}/files?path=${encodeURIComponent("Listen/Kokoro test 1.m4a")}`, { headers: { cookie } })).status).toBe(404);
+      // The speaker isn't an agent: Settings names one agent, and says Kokoro is set up.
+      await p.click('button[aria-label="Settings"]');
+      await p.waitForSelector(".settings-nav");
+      await p.evaluate(() => [...document.querySelectorAll<HTMLElement>(".settings-nav button")].find((b) => b.textContent?.includes("Agents"))!.click());
+      await p.waitForSelector('.agents-here[data-helper="paired"]');
+      const says = await p.$eval(".agents-here", (e) => e.textContent ?? "");
+      expect(says).toContain("It names one agent: Fake agent.");
+      expect(says).toContain("Record with Kokoro is set up");
+    } finally {
+      await p.close();
+      helper?.stop();
+      if (was.home === undefined) delete process.env.DO_NOTES_AGENT_HOME;
+      else process.env.DO_NOTES_AGENT_HOME = was.home;
+      if (was.config === undefined) delete process.env.DO_NOTES_AGENT_CONFIG;
+      else process.env.DO_NOTES_AGENT_CONFIG = was.config;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

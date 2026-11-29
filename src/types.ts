@@ -81,9 +81,41 @@ export function readTypeDef(title: string, frontmatter: Record<string, unknown>,
   return { name: title, ...meta, icon: typeof frontmatter.icon === "string" && frontmatter.icon ? frontmatter.icon : "file", colour, properties: props, cards: frontmatter.cards !== false, timeline: typeof frontmatter.timeline === "string" && frontmatter.timeline.trim() ? frontmatter.timeline.trim() : null };
 }
 
-/** The markdown for a new, blank type's note: one property to start from, and a heading. */
+/** The markdown for a new, blank type's note: the knowledge fields to start from, and a heading. */
 export function newTypeNote(name: string, icon = "file", colour = "purple"): string {
-  return withTypeShape("# {{title}}\n\n", { icon, colour, properties: [{ name: "status", kind: "select", options: ["Active", "Done"] }] });
+  return withTypeShape("# {{title}}\n\n", { icon, colour, properties: withKnowledge([]).properties });
+}
+
+// ── knowledge fields (F44: OKF v0.2 and AI-XF §5, §7) ───────────────────────────────────────
+//
+// The fields that say what a note is worth to a reader, person or agent: a one-line summary,
+// where it is in its life, where it came from, when to stop trusting it, and what kind of
+// knowledge it is. They are written under OKF's own names, so a note read straight from its file
+// is an OKF concept; every type carries them (below), so every note of a type offers them.
+
+/** OKF's lifecycle states (absent means stable). */
+export const KNOWLEDGE_STATUS = ["draft", "stable", "deprecated"];
+/** AI-XF's `provenance` map (§7.2): how sure, and what kind of knowledge. */
+export const PROVENANCE = {
+  confidence: ["high", "medium", "low"],
+  source: ["primary", "secondary", "synthesis", "external"],
+} as const;
+
+export const KNOWLEDGE_PROPS: TypeProp[] = [
+  { name: "description", kind: "text" },
+  { name: "status", kind: "select", options: KNOWLEDGE_STATUS },
+  { name: "sources", kind: "list" },
+  { name: "stale_after", kind: "date" },
+  { name: "provenance", kind: "text" },
+];
+
+/** A type's properties with the knowledge fields it lacks added after its own. One it already
+ *  has under that name is left exactly as it is: a Project's `status` (Planned, Active…) stays
+ *  the project's, and that type simply has no lifecycle state (which OKF reads as stable). */
+export function withKnowledge(properties: TypeProp[]): { properties: TypeProp[]; added: string[]; kept: string[] } {
+  const have = new Set(properties.map((p) => p.name.toLowerCase()));
+  const fresh = KNOWLEDGE_PROPS.filter((k) => !have.has(k.name));
+  return { properties: [...properties, ...fresh.map((k) => ({ ...k, ...(k.options ? { options: [...k.options] } : {}) }))], added: fresh.map((k) => k.name), kept: KNOWLEDGE_PROPS.filter((k) => have.has(k.name)).map((k) => k.name) };
 }
 
 /** A new note of a type: its `type:` line, then the type's template (its note's body). */
@@ -430,6 +462,9 @@ STARTERS.push(
     template: "# {{title}}\n\n## Uses\n",
   },
 );
+
+// Every ready-made type carries the knowledge fields (F44).
+for (const s of STARTERS) s.shape.properties = withKnowledge(s.shape.properties).properties;
 
 /** Starter types in sets, by the kind of collection they suit (F20). The sets will become the
  *  built-in collection types once a few collections show what repeats. */

@@ -69,12 +69,12 @@ export type Route =
   | { page: "home" }
   | { page: "vault"; vaultId: number }
   | { page: "note"; vaultId: number; noteId: number }
-  | { page: "graph"; vaultId: number }
-  | { page: "map"; vaultId: number }
   | { page: "type"; vaultId: number; name: string }
   | { page: "tasks"; vaultId: number }
   | { page: "journal"; vaultId: number }
   | { page: "review"; vaultId: number }
+  | { page: "check"; vaultId: number }
+  | { page: "book"; vaultId: number }
   | { page: "changes"; vaultId: number };
 
 export function parseRoute(path: string): Route {
@@ -88,12 +88,12 @@ export function parseRoute(path: string): Route {
   if (m) return { page: "journal", vaultId: Number(m[1]) };
   m = /^\/v\/(\d+)\/review/.exec(path);
   if (m) return { page: "review", vaultId: Number(m[1]) };
+  m = /^\/v\/(\d+)\/check$/.exec(path);
+  if (m) return { page: "check", vaultId: Number(m[1]) };
+  m = /^\/v\/(\d+)\/book$/.exec(path);
+  if (m) return { page: "book", vaultId: Number(m[1]) };
   m = /^\/v\/(\d+)\/changes/.exec(path);
   if (m) return { page: "changes", vaultId: Number(m[1]) };
-  m = /^\/v\/(\d+)\/graph/.exec(path);
-  if (m) return { page: "graph", vaultId: Number(m[1]) };
-  m = /^\/v\/(\d+)\/map/.exec(path);
-  if (m) return { page: "map", vaultId: Number(m[1]) };
   m = /^\/v\/(\d+)/.exec(path);
   if (m) return { page: "vault", vaultId: Number(m[1]) };
   return { page: "home" };

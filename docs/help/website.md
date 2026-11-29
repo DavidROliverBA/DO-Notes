@@ -24,6 +24,12 @@ Publishing takes a **copy**. Your edits stay private until you publish again, an
 - Pictures and files are published only if a published page shows them.
 - The site's address has a random part, and search engines are asked to leave it out. Anyone you give the link to can read it.
 
+## Boards
+
+A [board](boards.md) in a published folder is a page too, drawn as it's laid out: its cards, groups, shapes and arrows with their labels. A note's card shows the note and its title links to the note's page, if that note is published; a note kept off the site is a card that says *A note that isn't published*, without its name. Pictures on cards are published with it. The drawing is still text, so it can be read, selected and searched in the page, and its links work.
+
+A site's pages run no script, so a board there doesn't pan or zoom: it's shown at its own size and scrolls in its frame when it's bigger than the page. A PDF's card shows the file's name as a link. Where a note and a board in the same folder share a name, the page is the note's.
+
 ## Publishing
 
 1. Settings → **Website**.

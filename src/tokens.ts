@@ -77,6 +77,23 @@ export async function createToken(
   return { token, row: (await listTokens(user.id)).find((t) => t.id === Number(r!.id))! };
 }
 
+/** How long an agent's token lasts: a long sitting, then a new conversation makes another. */
+const AGENT_TOKEN_HOURS = 12;
+export const AGENT_TOKEN_NAME = "Agent on this Mac";
+
+/** A token for an agent started from one collection (F46 step 3): MCP, that collection only,
+ *  writing only if the person can, and gone in hours. Old ones are cleared as new ones are made. */
+export async function createAgentToken(user: User, vaultId: number): Promise<{ token: string; expires: string; readOnly: boolean }> {
+  const readOnly = !vaults.canWrite(await vaults.requireRole(vaultId, user, "viewer"));
+  await sql`delete from api_tokens where user_id = ${user.id} and name = ${AGENT_TOKEN_NAME} and expires_at is not null and expires_at < now()`;
+  const token = PREFIX.mcp + randomBytes(32).toString("base64url");
+  const [r] = await sql`
+    insert into api_tokens (user_id, vault_id, name, scope, token_hash, note_path, expires_at)
+    values (${user.id}, ${vaultId}, ${AGENT_TOKEN_NAME}, ${readOnly ? "mcp:read" : "mcp"}, ${hashToken(token)}, 'Inbox.md', now() + make_interval(hours => ${AGENT_TOKEN_HOURS}))
+    returning expires_at`;
+  return { token, expires: new Date(r!.expires_at).toISOString(), readOnly };
+}
+
 export async function revokeToken(userId: number, id: number): Promise<void> {
   const r = await sql`delete from api_tokens where id = ${id} and user_id = ${userId} returning id`;
   if (!r.length) throw new HttpError(404, "Token not found");

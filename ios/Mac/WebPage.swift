@@ -24,6 +24,8 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     private var server: URL { AppConfig.serverURL }
     /// Folders on this Mac (Local/LocalFolders.swift): the other thing a window shows.
     private let folders = LocalFolders()
+    /// The page's way to the agent helper on this Mac (AgentBridge.swift).
+    private let agents = AgentBridge()
     @Published private(set) var showingFolders = false
 
     init(open url: URL? = nil) {
@@ -35,12 +37,12 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
         // Apple's Writing Tools (Proofread, Rewrite) work in place in a note, as in Notes, rather
         // than only in a panel. Grammarly's keyboard needs nothing here (docs/help/iphone.md).
         if #available(macOS 15.0, *) { config.writingToolsBehavior = .complete }
-        // Apple Intelligence for an assistant (AI/AppleModel.swift, web/lib/appleModel.ts).
-        AppleModel.install(in: config)
         folders.install(in: config)
+        agents.install(in: config)
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         folders.webView = webView
+        agents.webView = webView
         folders.showLibrary = { [weak self] in self?.showLibrary() }
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -172,6 +174,11 @@ final class WebPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
             return .download
         }
         return response.canShowMIMEType ? .allow : .download
+    }
+
+    /// A new page: the last one's sockets to the agent helper go with it.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        agents.closeAll()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

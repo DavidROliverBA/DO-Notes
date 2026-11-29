@@ -105,6 +105,16 @@
   padding: 4px 8px;
   border-radius: var(--radius-md);
 }
+/* Beside Open: the kind said on the link (F44), a quieter button. */
+.cm-open-link-tip {
+  display: flex;
+  gap: 4px;
+}
+.cm-open-link.cm-link-kind {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
 /* Live Preview (web/lib/livePreview.ts): rendered markdown inside the editor */
 .live-preview .cm-lp-h {
   line-height: 1.3;
@@ -761,4 +771,11 @@
 }
 .cm-tab-hint[hidden] {
   display: none;
+}
+/* A recording embedded in a note (F47): a player across the text's width. */
+.cm-lp-audio {
+  display: block;
+  width: 100%;
+  max-width: 32rem;
+  margin: 4px 0;
 }

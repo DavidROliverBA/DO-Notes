@@ -87,8 +87,7 @@ Wrote the first published program, for [[Charles Babbage]]'s Analytical Engine.
   one would change.
 - **Search** finds words and meaning; **Save** keeps a search in the sidebar.
 - **Today** opens a daily note, for whatever doesn't have a home yet.
-- With your own AI key (Settings → AI assistants), type **@** and an assistant's name to ask it
-  about this note.
+- With an AI agent on your Mac (Settings → Agents), **⌘J** opens it beside this note.
 `,
   ],
 ];

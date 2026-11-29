@@ -13,7 +13,12 @@ function bool(v: string | undefined, fallback: boolean): boolean {
  *  accounts, so a fresh public deploy can't be claimed by whoever finds it first. */
 export const generatedSetupToken = process.env.SETUP_TOKEN === undefined && process.env.NODE_ENV === "production" ? randomBytes(18).toString("base64url") : "";
 
+/** The port of the agent helper on a person's own Mac (F46): the one address off this server the
+ *  app page may reach, so the page is told it and the page's policy allows it. */
+const agentHelperPort = /^\d{2,5}$/.test(process.env.AGENT_HELPER_PORT ?? "") ? Number(process.env.AGENT_HELPER_PORT) : 4760;
+
 export const settings = {
+  agentHelperPort,
   /** New collections give their new notes an AI-XF id (F9). Off only in tests of exact note text. */
   aixfIds: process.env.AIXF_IDS !== "false",
   /** The iPhone app (ios/) as `TEAMID.bundle.id`, comma-separated: when set, the server says the
@@ -50,8 +55,6 @@ export const settings = {
   /** F19: how often due automatic pushes are looked for, and how long a note must go untouched
    *  before "keep a branch in sync" sends it. Shorter only in tests. */
   gitTickMs: Number(process.env.GIT_TICK_MS ?? 60_000),
-  /** Brave Search's API, for the assistant's web search; a fake one in tests. */
-  braveApi: (process.env.BRAVE_API_URL?.trim() || "https://api.search.brave.com/res/v1").replace(/\/+$/, ""),
   /** Recall's MCP server (F30): the address the Recall connection signs in to and calls. */
   recallMcp: process.env.RECALL_MCP_URL?.trim() || "https://backend.getrecall.ai/mcp/",
   /** Longview's MCP address, for the Longview preset (F30); empty: the person gives it when connecting. */

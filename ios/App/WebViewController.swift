@@ -28,8 +28,6 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // Apple's Writing Tools (Proofread, Rewrite) work in place in a note, as in Notes, rather
         // than only in a panel. Grammarly's keyboard needs nothing here (docs/help/iphone.md).
         if #available(iOS 18.0, *) { config.writingToolsBehavior = .complete }
-        // Apple Intelligence for an assistant (AI/AppleModel.swift, web/lib/appleModel.ts).
-        AppleModel.install(in: config)
         folders.install(in: config)
         // The app keeps the page above the keyboard itself (below), so the web client needn't
         // work the keyboard's height out from the visual viewport (web/main.tsx).

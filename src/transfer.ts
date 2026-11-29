@@ -20,7 +20,6 @@ import { createNote, deleteNote, findByPath, freeNotePath, overwriteContent } fr
 import { assertRoom } from "./storage";
 import { applyHubPlan, previewHubs } from "./hubs";
 import { boxCanvases, foldersFromPartOf } from "./partOfTree";
-import { convertBoards } from "./boardBoxes";
 import { isCanvasPath, parseCanvas } from "./canvas";
 import { getLayout } from "./map";
 
@@ -67,7 +66,9 @@ export const mimeFor = (path: string) => MIME[path.split(".").pop()!.toLowerCase
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 /** Store an uploaded file under `folder` without clobbering ("image.png" → "image 1.png"). */
-export async function saveAttachment(vaultId: number, userId: number, file: File, folder = "attachments"): Promise<string> {
+/** Save an uploaded file in `folder`, numbered if its name is taken, or with `replace`, in place of
+ *  the file already there (a recording made again, F47). */
+export async function saveAttachment(vaultId: number, userId: number, file: File, folder = "attachments", replace = false): Promise<string> {
   if (file.size > MAX_FILE_BYTES) throw new HttpError(413, "Files are limited to 25 MB");
   await assertRoom(file.size);
   let path = normalisePath(`${folder}/${file.name || "pasted.png"}`, null);
@@ -75,10 +76,14 @@ export async function saveAttachment(vaultId: number, userId: number, file: File
   // Settings, or by an owner's import). An upload must never create or replace them.
   if (path === SITE_SETTINGS || path === AIXF_MANIFEST) throw new HttpError(400, `${path} can only be changed in Settings`);
   if (!isAttachmentPath(path)) throw new HttpError(400, "That file type isn't supported");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (replace) {
+    const [had] = await sql`update attachments set mime = ${mimeFor(path)}, size = ${file.size}, data = ${bytes}, created_by = ${userId} where vault_id = ${vaultId} and path = ${path} returning path`;
+    if (had) return path;
+  }
   for (let i = 1; (await sql`select 1 from attachments where vault_id = ${vaultId} and path = ${path}`).length; i++) {
     path = path.replace(/( \d+)?(\.[^.]+)$/, ` ${i}$2`);
   }
-  const bytes = new Uint8Array(await file.arrayBuffer());
   await sql`insert into attachments (vault_id, path, mime, size, data, created_by)
             values (${vaultId}, ${path}, ${mimeFor(path)}, ${file.size}, ${bytes}, ${userId})`;
   readPdfLater(vaultId, path, bytes);
@@ -109,8 +114,8 @@ export async function importFiles(
   /** Only an owner may change the site settings (publish.json) this way, as in Settings. */
   owner = true,
 ): Promise<ImportReport> {
-  // The boards here already, so an import into a collection placed by relationships (F42 step 7)
-  // can turn only the ones it brings into boxes.
+  // The boards here already, so an import into a collection placed by relationships can tell
+  // which ones it brought.
   const boardsBefore = new Set((await sql`select id from notes where vault_id = ${vaultId} and path ilike '%.canvas'`).map((r) => Number(r.id)));
   // Expand zips in place.
   const tooBig: string[] = [];
@@ -266,14 +271,13 @@ export async function importFiles(
   // as its own were: so an export of it comes back as it went.
   const [v] = await sql`select relationships_at from vaults where id = ${vaultId}`;
   if (v?.relationships_at) {
-    // A board an export made from a box (marked so) is left out, since its notes say already where
-    // they belong; other boards it brought become boxes (F42 step 7), after the folders are hubs.
+    // A board an export made from a box (marked so) is left out when the collection has that
+    // box: its notes say already where they belong. Other boards stay boards (F43: until step 6
+    // an import turned them into boxes on the map).
     const fresh = (await sql`select id, path, content from notes where vault_id = ${vaultId} and path ilike '%.canvas'`).filter((r) => !boardsBefore.has(Number(r.id)) && isCanvasPath(r.path));
-    const convert = new Set<number>();
     for (const b of fresh) {
       const box = (parseCanvas(b.content)?.extra.commonplace as { box?: unknown } | undefined)?.box;
       if (typeof box === "string") await deleteNote(vaultId, Number(b.id), userId);
-      else convert.add(Number(b.id));
     }
     const plan = await previewHubs(vaultId);
     if (plan.hubs.length) {
@@ -282,7 +286,6 @@ export async function importFiles(
       if (plan.flatten) await sql`delete from folders where vault_id = ${vaultId} and lower(path) in ${sql(plan.hubs.map((h) => h.folder.toLowerCase()))}`;
       report.hubs = plan.hubs.length;
     }
-    if (convert.size) report.boxes = (await convertBoards(vaultId, userId, false, convert)).boxes;
   }
   emit(vaultId, { type: "vault.changed" });
   return report;

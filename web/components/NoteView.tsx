@@ -8,6 +8,7 @@ import { shareByLink } from "../lib/shareLink";
 import { MediumDialog } from "./MediumDialog";
 import { sendOn, sendToLongview } from "../lib/longview";
 import { summariseArticle } from "../lib/summaries";
+import { checkSources, fillFields, markVerified, refreshTrust, setTrust, suggestRelationships, trustWords, unmarkVerified, useTrust } from "../lib/knowledge";
 import { checkLandscape, floeConnected, floeWeb, openInFloe, refreshFloeDiagrams, updateLandscape } from "../lib/floe";
 import { coverSrc, emojiIcon } from "../lib/look";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -21,16 +22,12 @@ import { claimSession, sessionFor } from "../lib/liveSession";
 import { offlineName, rememberOpened } from "../lib/offline";
 import * as Y from "yjs";
 import { headings, normalisePath, readingMinutes, titleFromPath } from "../../src/markdown";
-import { api, type Note, type NoteSummary, type User } from "../lib/api";
+import { api, type Note, type NoteSummary, type Trust, type User } from "../lib/api";
 import { userColor } from "../lib/links";
 import { renderMarkdown, toggleTask } from "../lib/render";
-import { type Assistant, asCallout, Conversation, loadAssistants } from "../lib/ai";
-import { AiChat } from "./AiChat";
 import { refreshDataview } from "../lib/dataview";
 import { hydrate } from "../lib/embeds";
 import { isBookmarked, toggleBookmark, useBookmarks } from "../lib/bookmarks";
-import { preferredAssistant, rememberAssistant } from "./AiPanel";
-import { editAssistant } from "./AssistantDialog";
 import { Editor, type EditorHandle } from "./Editor";
 import { TypeEditor } from "./TypeEditor";
 import { isTypePath } from "../../src/types";
@@ -53,12 +50,23 @@ import { chooseDialog, promptDialog, toast, toastError } from "../ui/overlays";
 import { addComment, anchorsFor, rangeOf, useComments } from "../lib/comments";
 import { openLightbox } from "../ui/lightbox";
 import { attachHoverPreviews } from "../lib/hoverPreview";
+import { canListen, follow, listen, listening, stop as stopListening } from "../lib/listen";
+import { ListenBar, ListenButton, markInPreview } from "./ListenBar";
+import { RecordDialog } from "./RecordDialog";
 
 /** edit = Live Preview (renders in place); source = plain markdown; read = rendered
  *  only; split = source beside the rendered view (not on a phone). */
 export type Mode = "edit" | "source" | "read" | "split";
 
+/** Which note on screen the palette and shortcuts act on (two are shown with one beside a board). */
+let noteOwner: object | null = null;
+
 interface Props {
+  /** Open beside a board (F43) or the map (F42): Close and Open in full take the place of the
+   *  panel toggles. `place` names what it is beside, for the buttons' hints (a board if left out). */
+  beside?: { place?: "board" | "map"; onClose: () => void; onFull: () => void };
+  /** This is a board, and this note is open beside it. */
+  besideId?: number | null;
   vaultId: number;
   noteId: number;
   user: User;
@@ -128,6 +136,7 @@ export function NoteView(props: Props) {
   }, [renaming]);
   const [history, setHistory] = useState(false);
   const [medium, setMedium] = useState(false);
+  const [recording, setRecording] = useState(false);
   // F39: whether you follow this note (told when someone else changes it).
   const [following, setFollowingState] = useState(false);
   useEffect(() => {
@@ -141,15 +150,6 @@ export function NoteView(props: Props) {
   const editor = useRef<EditorHandle>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  // The `@name` chat box: its conversation, and the line it belongs to (a Yjs position, so it
-  // stays put as anyone edits around it).
-  const [inline, setInline] = useState<{ conv: Conversation; at: Y.RelativePosition } | null>(null);
-  const [inlineHost] = useState(() => {
-    const el = document.createElement("div");
-    el.className = "ai-inline-host";
-    return el;
-  });
-
   // The note's details say for certain; until they arrive, the collection's role does.
   const readOnly = note ? note.role === "viewer" : !props.canWrite;
   useEffect(() => {
@@ -160,6 +160,14 @@ export function NoteView(props: Props) {
   useBookmarks(); // the ⋯ menu says Bookmark or Remove bookmark
   const narrow = useNarrow();
   const focusMode = useFocusMode();
+  const trust = useTrust(noteId);
+  // A verified note that's then edited shows "Changed since verified": ask again once typing rests.
+  const verifiedSaid = /^---\r?\n[\s\S]*?^verified\s*:/m.test(text);
+  useEffect(() => {
+    if (!verifiedSaid && !trust?.by) return;
+    const t = setTimeout(() => void refreshTrust(vaultId, noteId), 4000);
+    return () => clearTimeout(t);
+  }, [text, verifiedSaid, vaultId, noteId]);
   const fullWidth = useFullWidth();
   const effectiveMode: Mode = narrow && mode === "split" ? "edit" : readOnly && mode !== "read" ? "read" : mode;
 
@@ -247,7 +255,7 @@ export function NoteView(props: Props) {
     setNote(null);
     setError(null);
     api<Note>(`/vaults/${vaultId}/notes/${noteId}`)
-      .then(setNote)
+      .then((n) => (setTrust(noteId, n.trust), setNote(n)))
       .catch((e) => setError(e.message));
   }, [vaultId, noteId]);
 
@@ -262,26 +270,33 @@ export function NoteView(props: Props) {
     if (summary && note && summary.path !== note.path) setNote({ ...note, path: summary.path, title: summary.title });
   }, [summary?.path]);
 
-  const sessionKey = `${offlineName(props.instance, user.id, noteId, props.cloud ? vaultId : undefined)}#${vaultId}`;
-  const { ydoc, ytext, provider, local } = useMemo(() => sessionFor(sessionKey, () => {
-    const ydoc = new Y.Doc();
-    // Offline (F4): the note's CRDT state is kept on this device too, so it opens and takes edits
-    // with no signal, and merges them when the socket reconnects. Same document, so no duplicates.
-    const name = offlineName(props.instance, user.id, noteId, props.cloud ? vaultId : undefined);
-    const local = new IndexeddbPersistence(name, ydoc);
-    rememberOpened(name);
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    // `v` lets the Mac relay a cloud collection's note to the cloud (F23); other servers ignore it.
-    const provider = new WebsocketProvider(`${proto}//${location.host}/ws`, String(noteId), ydoc, { connect: true, maxBackoffTime: 5000, params: { v: String(vaultId) } });
-    const { color, light } = userColor(user.id);
-    provider.awareness.setLocalStateField("user", { name: user.name, color, colorLight: light, id: user.id });
-    const close = () => {
-      provider.destroy();
-      void local.destroy();
-      ydoc.destroy();
-    };
-    return { ydoc, ytext: ydoc.getText("content"), provider, local, close };
-  }), [sessionKey]);
+  /** A note's live session: its document, socket and copy on this device. The open note uses
+   *  one, and so does a note edited on its card on a board (F43). */
+  const sessionOf = (id: number) => ({
+    key: `${offlineName(props.instance, user.id, id, props.cloud ? vaultId : undefined)}#${vaultId}`,
+    userId: user.id,
+    make: () => {
+      const ydoc = new Y.Doc();
+      // Offline (F4): the note's CRDT state is kept on this device too, so it opens and takes edits
+      // with no signal, and merges them when the socket reconnects. Same document, so no duplicates.
+      const name = offlineName(props.instance, user.id, id, props.cloud ? vaultId : undefined);
+      const local = new IndexeddbPersistence(name, ydoc);
+      rememberOpened(name);
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      // `v` lets the Mac relay a cloud collection's note to the cloud (F23); other servers ignore it.
+      const provider = new WebsocketProvider(`${proto}//${location.host}/ws`, String(id), ydoc, { connect: true, maxBackoffTime: 5000, params: { v: String(vaultId) } });
+      const { color, light } = userColor(user.id);
+      provider.awareness.setLocalStateField("user", { name: user.name, color, colorLight: light, id: user.id });
+      const close = () => {
+        provider.destroy();
+        void local.destroy();
+        ydoc.destroy();
+      };
+      return { ydoc, ytext: ydoc.getText("content"), provider, local, close };
+    },
+  });
+  const sessionKey = sessionOf(noteId).key;
+  const { ydoc, ytext, provider, local } = useMemo(() => sessionFor(sessionKey, sessionOf(noteId).make), [sessionKey]);
 
   // Comments (L3): open threads marked where their words are now; Comment… starts one on the
   // selected words (or the line), anchored to them by Yjs positions.
@@ -535,57 +550,6 @@ export function NoteView(props: Props) {
     localStorage.setItem("cp:mode", m);
   }
 
-  async function askHere(a?: Assistant) {
-    if (readOnly) return;
-    let pick = a;
-    if (!pick) {
-      try {
-        pick = preferredAssistant(await loadAssistants());
-      } catch (e) {
-        return toastError(e);
-      }
-    }
-    pick ??= (await editAssistant()) ?? undefined;
-    if (!pick) return;
-    rememberAssistant(pick);
-    inline?.conv.stop();
-    const at = Y.createRelativePositionFromTypeIndex(ytext, editor.current?.cursor() ?? ytext.length);
-    setInline({ conv: new Conversation(pick, () => ({ vaultId, noteId })), at });
-  }
-
-  const inlineIndex = () => (inline ? (Y.createAbsolutePositionFromRelativePosition(inline.at, ydoc)?.index ?? ytext.length) : 0);
-
-  // ✓ puts the conversation into the note as a folded callout: on its line if that's empty,
-  // else just below it.
-  function keepInline() {
-    if (!inline || inline.conv.empty) return;
-    const text = ytext.toString();
-    const at = Math.min(inlineIndex(), text.length);
-    const start = text.lastIndexOf("\n", at - 1) + 1;
-    const nl = text.indexOf("\n", at);
-    const end = nl < 0 ? text.length : nl;
-    const callout = asCallout(inline.conv, user.name, formatDate(new Date(), "YYYY-MM-DD"));
-    ydoc.transact(() => {
-      if (!text.slice(start, end).trim()) ytext.insert(start, callout);
-      else ytext.insert(end, "\n" + callout.replace(/\n$/, ""));
-    });
-    closeInline();
-    toast("Kept the conversation in the note");
-  }
-  function closeInline() {
-    inline?.conv.stop();
-    setInline(null);
-    editor.current?.focus();
-  }
-
-  useEffect(() => {
-    if (!inline || narrow) editor.current?.showInline(null);
-    else editor.current?.showInline(inlineIndex(), inlineHost);
-    // React mounted the box before CodeMirror placed it in the page, so focus it now.
-    if (inline) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".ai-inline-host textarea, .ai-sheet textarea")?.focus());
-  }, [inline, narrow]);
-  useEffect(() => () => inline?.conv.stop(), [inline]);
-
   // A line in a daily note becomes a Person, a Task or a Project, with a link left behind
   // (from Capacities). The text is the new note's title; an existing note of that name is
   // linked instead of made twice.
@@ -618,6 +582,12 @@ export function NoteView(props: Props) {
 
   // What this note can do, for the ⋯ menu, the ⌘K palette and the editor's / menu. Published
   // after each render, and withdrawn on unmount only if it's still this note's.
+  /** Listen (F47): read this note aloud from the cursor, or stop. */
+  const listenKey = `${vaultId}:${noteId}`;
+  function toggleListen() {
+    if (listening().key === listenKey) return stopListening();
+    listen(listenKey, ytext.toString(), editor.current?.cursor() ?? 0, note?.title);
+  }
   const actions: NoteActions = {
     readOnly,
     mode: effectiveMode,
@@ -632,7 +602,21 @@ export function NoteView(props: Props) {
     shareLink: () => note && void shareByLink(vaultId, noteId, note.title, !readOnly),
     // Shared by editors only, as Share by link makes a page; boards aren't articles.
     publishToMedium: note && !readOnly && !board ? () => setMedium(true) : undefined,
-    summarise: note && !readOnly && note.type?.toLowerCase() === "weblink" && /(^|\n)## Article[ \t]*\n/.test(text) ? () => void summariseArticle(vaultId, noteId, /(^|\n)## Summary[ \t]*\n/.test(text)) : undefined,
+    listen: !board && canListen() ? toggleListen : undefined,
+    // Editors only: the recording is saved into the collection and embedded in the note.
+    recordKokoro: note && !readOnly && !board ? () => setRecording(true) : undefined,
+    summarise: note && !readOnly && note.type?.toLowerCase() === "weblink" && /(^|\n)## Article[ \t]*\n/.test(text) ? () => summariseArticle(note.title) : undefined,
+    knowledge:
+      note && !readOnly && !board && !isTypePath(note.path)
+        ? {
+            fill: () => fillFields(note.title),
+            suggest: () => suggestRelationships(note.title),
+            check: () => checkSources(note.title),
+            verify: () => void markVerified(vaultId, noteId),
+            // Offered while the note has a mark, current or not (OKF v0.3: a changed note is unverified, its marks kept).
+            unverify: trust?.by ? () => void unmarkVerified(vaultId, noteId) : null,
+          }
+        : undefined,
     sendToLongview: note && note.type?.toLowerCase() === "weblink" && longviewOn ? () => void sendToLongview(vaultId, noteId, note.title) : undefined,
     floe: floeLandscape ? { update: () => void updateLandscape(vaultId, floeLandscape), open: floeOn && floeWeb() ? () => openInFloe(floeLandscape) : null } : undefined,
     floeDiagrams: floeOn && text.includes("%% floe:") && !floeLandscape ? () => void refreshFloeDiagrams(vaultId, noteId) : undefined,
@@ -646,7 +630,23 @@ export function NoteView(props: Props) {
     aixfId: aixfId,
     rename: () => setRenaming(true),
     placeUnder: () => summary && void placeUnderPicker(vaultId, props.notes, summary),
-    openAsMap: () => navigate(`/v/${vaultId}/map?box=${noteId}`),
+    // The board of this note and everything related to it (in the graph view's place).
+    relatedBoard: board
+      ? undefined
+      : () =>
+          void api<{ id: number; made: boolean; related: number; left: number }>(`/vaults/${vaultId}/notes/${noteId}/related-board`, { method: "POST", body: {} }).then((b) => {
+            if (b.made) {
+              props.onMoved();
+              toast(`A board of “${note?.title}” and ${b.related === 1 ? "the note" : `the ${b.related} notes`} related to it${b.left ? ` (${b.left} more are left: select its card and choose Add related notes)` : ""}`);
+            }
+            navigate(noteUrl(vaultId, b.id));
+          }, toastError),
+    // F43 step 6: the board of what's part of this note, made the first time it's asked for.
+    openAsBoard: () =>
+      void api<{ id: number; made: boolean }>(`/vaults/${vaultId}/notes/${noteId}/board`, { method: "POST", body: {} }).then((b) => {
+        if (b.made) props.onMoved();
+        navigate(noteUrl(vaultId, b.id));
+      }, toastError),
     moveTo: () => note && void moveToPicker(vaultId, { kind: "note", id: noteId, path: note.path }, props.folders, props.onMoved),
     sendTo: (move) => note && void sendToVault(vaultId, { kind: "note", id: noteId, path: note.path }, move, props.onMoved),
     canSend: otherVaults(vaultId).length > 0,
@@ -654,18 +654,57 @@ export function NoteView(props: Props) {
     pickPicture: () => picker.current?.click(),
     comment: readOnly ? undefined : () => void commentOnSelection(),
     insertTemplate: () => void insertTemplate(),
-    askHere: (a) => void askHere(a),
     bookmark: () => note && void toggleBookmark(vaultId, noteId, note.title),
     bookmarked: isBookmarked(noteId),
     vaultId,
     look: { icon, cover: summary?.cover ?? null, width: summary?.width ?? null },
   };
+  // With a note open beside a board there are two notes on screen: ⌘K, the / menu and the
+  // shortcuts act on the one last clicked in or typed in (the board to start with).
+  // Listen (F47): while this note is read aloud, its sentence is marked (in the editor, and in
+  // the reading view when it shows) and the cursor is left where reading stops. Leaving the note
+  // stops the reading.
   useEffect(() => {
-    provide("note", actions);
+    follow({
+      key: listenKey,
+      show(sentence) {
+        editor.current?.markSpoken(sentence && sentence.to > 0 ? sentence : null);
+        markInPreview(previewRef.current, sentence?.text ?? null);
+      },
+      leaveAt: (pos) => editor.current?.placeCursor(pos),
+    });
+    return () => {
+      follow(null);
+      if (listening().key === listenKey) stopListening();
+    };
+  }, [listenKey]);
+  const me = useRef({}).current;
+  const actionsNow = useRef(actions);
+  actionsNow.current = actions;
+  useEffect(() => {
+    if (noteOwner === null || noteOwner === me) {
+      noteOwner = me;
+      provide("note", actions);
+    }
     return () => {
       if (currentCtx().note === actions) provide("note", null);
     };
   });
+  useEffect(() => {
+    const el = viewRef.current;
+    const take = () => {
+      if (noteOwner === me) return;
+      noteOwner = me;
+      provide("note", actionsNow.current);
+    };
+    el?.addEventListener("focusin", take);
+    el?.addEventListener("pointerdown", take, true);
+    return () => {
+      el?.removeEventListener("focusin", take);
+      el?.removeEventListener("pointerdown", take, true);
+      if (noteOwner === me) noteOwner = null;
+    };
+  }, []);
 
   if (error)
     return (
@@ -689,10 +728,17 @@ export function NoteView(props: Props) {
   return (
     <div className={`note-view mode-${effectiveMode}${summary?.width ? ` width-${summary.width}` : ""}`} ref={viewRef}>
       <header className="note-header" ref={headerRef}>
-        <PanelToggle side="left" open={props.leftOpen} onToggle={props.onToggleLeft} />
+        {props.beside ? (
+          <button className="icon-btn" onClick={props.beside.onClose} aria-label="Close this note" title={`Close this note and keep the ${props.beside.place ?? "board"}`}>
+            <Icon name="x" />
+          </button>
+        ) : (
+          <PanelToggle side="left" open={props.leftOpen} onToggle={props.onToggleLeft} />
+        )}
         <div className="note-title-wrap">
           <div className="breadcrumb">
             {(summary?.path ?? note?.path) && !board && !isTypePath(summary?.path ?? note!.path) && <TypeChip vaultId={vaultId} noteId={noteId} type={summary ? (summary.type ?? null) : (note?.type ?? null)} readOnly={readOnly} />}
+            {trust?.by && !board && <TrustChip trust={trust} />}
             {folder && <span>{folder.split("/").join(" / ")}</span>}
           </div>
           {renaming && !readOnly ? (
@@ -796,6 +842,8 @@ export function NoteView(props: Props) {
               </div>
             )
           )}
+          {/* On a phone or in a tight column the title needs the room: Listen is first in ⋯ there. */}
+          {!narrow && !tight && !board && canListen() && <ListenButton noteKey={listenKey} onToggle={toggleListen} />}
           {!narrow && !tight && !board && (
             <button
               className={`icon-btn${fullWidth ? " on" : ""}`}
@@ -808,7 +856,13 @@ export function NoteView(props: Props) {
             </button>
           )}
           <Menu label="More" items={noteMenuItems} />
-          <PanelToggle side="right" open={props.rightOpen} onToggle={props.onToggleRight} />
+          {props.beside ? (
+            <button className="icon-btn" onClick={props.beside.onFull} aria-label="Open in full" title={`Open this note in full, in the ${props.beside.place ?? "board"}'s place`}>
+              <Icon name="expand" />
+            </button>
+          ) : (
+            <PanelToggle side="right" open={props.rightOpen} onToggle={props.onToggleRight} />
+          )}
         </div>
       </header>
 
@@ -838,6 +892,9 @@ export function NoteView(props: Props) {
             path={notePath}
             onOpenLink={(target) => props.onOpenLink(target, note?.path ?? "")}
             onActions={(a) => provide("board", a)}
+            noteSession={sessionOf}
+            besideId={props.besideId ?? null}
+            tags={props.tags}
           />
         </div>
       ) : (
@@ -877,6 +934,7 @@ export function NoteView(props: Props) {
       </div>
       )}
 
+      {!board && <ListenBar noteKey={listenKey} />}
       {!readOnly && !board && effectiveMode !== "read" && (
         <div className="format-bar only-touch">
           {/* Most used first; the edge fades while there's more to scroll to. */}
@@ -944,30 +1002,29 @@ export function NoteView(props: Props) {
         }}
       />
 
-      {inline &&
-        (() => {
-          const chat = (
-            <AiChat
-              conv={inline.conv}
-              vaultId={vaultId}
-              notes={props.notes}
-              notePath={notePath}
-              onOpenLink={(t) => props.onOpenLink(t, note?.path ?? "")}
-              header={
-                <span className="ai-inline-name">
-                  <Icon name="sparkle" size={14} /> {inline.conv.assistant.name}
-                </span>
-              }
-              onKeep={keepInline}
-              keepLabel="Keep in the note"
-              onDiscard={closeInline}
-              placeholder={`Ask ${inline.conv.assistant.name} about this note, or anything in your collection…`}
-              autoFocus
-            />
-          );
-          // On a phone a bottom sheet, clear of the keyboard; on a laptop, under its line.
-          return narrow ? <div className="ai-sheet">{chat}</div> : createPortal(chat, inlineHost);
-        })()}
+      {recording && note && (
+        <RecordDialog
+          note={{
+            vaultId,
+            title: note.title,
+            markdown: () => ytext.toString(),
+            cursor: () => editor.current?.cursor() ?? 0,
+            selection: () => editor.current?.selection() ?? { from: 0, to: 0 },
+            embed(link) {
+              const text = ytext.toString();
+              const line = `![[${link}]]`;
+              if (text.includes(line)) return;
+              // Under the properties, so it's the first thing in the note.
+              const fm = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/.exec(text);
+              const at = fm ? fm[0].length : 0;
+              const insert = `${line}\n\n`;
+              if (editor.current) editor.current.replaceRange(at, at, insert);
+              else ytext.insert(at, insert);
+            },
+          }}
+          onClose={() => setRecording(false)}
+        />
+      )}
       {medium && note && <MediumDialog vaultId={vaultId} noteId={noteId} title={note.title} onClose={() => setMedium(false)} />}
       {history && note && <History vaultId={vaultId} note={note} readOnly={readOnly} onClose={() => setHistory(false)} />}
     </div>
@@ -993,6 +1050,18 @@ function applyMinimal(ytext: Y.Text, next: string) {
   }
   if (e1 > s) ytext.delete(s, e1 - s);
   if (e2 > s) ytext.insert(s, next.slice(s, e2));
+}
+
+/** How far the note can be trusted (F44): reviewed by a person, checked by an assistant, or
+ *  changed since. Shown only once the note has been verified. */
+function TrustChip({ trust }: { trust: Trust }) {
+  const w = trustWords(trust);
+  const stale = trust.changed || trust.tier === "unverified";
+  return (
+    <span className="trust-chip" data-tier={stale ? "changed" : trust.tier} title={w.hint}>
+      <Icon name={stale ? "clock" : "check-plain"} size={13} /> {w.label}
+    </span>
+  );
 }
 
 /** What this note is (F16): its type's icon and name above the title. Tap it to open the type's

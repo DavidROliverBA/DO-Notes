@@ -9,7 +9,7 @@
 // picked from the notes this one already links to first.
 
 import { type EditorView, WidgetType } from "@codemirror/view";
-import { linkTargets, type TypeProp, typeOf as typeNameOf } from "../../src/types";
+import { linkTargets, PROVENANCE, type TypeProp, typeOf as typeNameOf } from "../../src/types";
 import { chooseDialog, toast, toastError } from "../ui/overlays";
 import { relationKind, typeNamed, typesState } from "./types";
 import { deleteProp, emptyValue, minimalChange, type Prop, type PropType, type PropValue, readProps, renameProp, setProp } from "./frontmatter";
@@ -60,6 +60,21 @@ function literal<T extends HTMLElement>(e: T): T {
   e.setAttribute("autocapitalize", "off");
   e.setAttribute("autocorrect", "off");
   return e;
+}
+
+/** A `provenance` property the panel can edit as two menus: empty, or a map of only the two
+ *  keys AI-XF names, with plain values. Anything else stays as written, edited as YAML. */
+function provenanceOf(p: Prop): Record<string, string> | null {
+  if (p.key !== "provenance") return null;
+  if (p.value === null || p.value === "") return {};
+  if (!p.readOnly || typeof p.value !== "string") return null;
+  try {
+    const o = JSON.parse(p.value) as Record<string, unknown>;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+    return Object.entries(o).every(([k, v]) => (k === "confidence" || k === "source") && typeof v === "string") ? (o as Record<string, string>) : null;
+  } catch {
+    return null;
+  }
 }
 
 export class PropertiesWidget extends WidgetType {
@@ -159,7 +174,7 @@ export class PropertiesWidget extends WidgetType {
     key.onkeydown = (e) => {
       if (e.key === "Enter") key.blur();
     };
-    row.append(key, this.valueEditor(view, p, ro || p.readOnly));
+    row.append(key, this.valueEditor(view, p, ro || (p.readOnly && !provenanceOf(p))));
     if (!ro) {
       const del = el("button", { className: "prop-del", type: "button", title: `Remove ${p.key}`, textContent: "×" });
       del.setAttribute("aria-label", `Remove ${p.key}`);
@@ -182,6 +197,23 @@ export class PropertiesWidget extends WidgetType {
     const set = (v: PropValue) => commit(view, (y) => setProp(y, p.key, v));
     const s = this.schema.find((x) => x.name === p.key);
     if (p.key === "type" && !p.readOnly) return this.typeEditor(p, ro, set);
+    const prov = provenanceOf(p);
+    if (prov) return this.provenanceEditor(view, prov, ro);
+    // `verified` (F44) is written by Mark as verified: who and when, in words, not to be typed over.
+    if (p.key === "verified" && p.readOnly) {
+      try {
+        const v = JSON.parse(String(p.value));
+        const events = (Array.isArray(v) ? v : [v]).filter((e) => e && typeof e.by === "string");
+        if (events.length)
+          return el("span", {
+            className: "prop-verified",
+            title: "Written by Mark as verified. Edit YAML to change it by hand.",
+            textContent: events.map((e) => `${e.by.startsWith("human:") ? e.by.slice(6) : e.by}${e.at ? `, ${String(e.at).slice(0, 10)}` : ""}`).join(" · "),
+          });
+      } catch {
+        // not as we write it: shown as it is, below
+      }
+    }
     if (s?.kind === "select" && !p.readOnly) {
       const sel = el("select", { className: "prop-input prop-select", disabled: ro });
       const cur = p.value === null ? "" : String(p.value);
@@ -216,6 +248,26 @@ export class PropertiesWidget extends WidgetType {
       if (e.key === "Enter") input.blur();
     };
     return input;
+  }
+
+  /** `provenance` (AI-XF §7.2): how sure, and what kind of knowledge, as two menus. */
+  private provenanceEditor(view: EditorView, cur: Record<string, string>, ro: boolean) {
+    const box = el("span", { className: "prop-pair" });
+    const menu = (key: keyof typeof PROVENANCE, label: string) => {
+      const sel = el("select", { className: "prop-input prop-select", disabled: ro, title: label });
+      sel.setAttribute("aria-label", label);
+      const now = cur[key] ?? "";
+      for (const o of ["", ...new Set([...PROVENANCE[key], ...(now ? [now] : [])])]) sel.append(el("option", { value: o, textContent: o || `${label}: —`, selected: o === now }));
+      sel.onchange = () => {
+        const next: Record<string, string> = { ...cur };
+        if (sel.value) next[key] = sel.value;
+        else delete next[key];
+        commit(view, (y) => (Object.keys(next).length ? setProp(y, "provenance", next as never) : deleteProp(y, "provenance")));
+      };
+      return sel;
+    };
+    box.append(menu("confidence", "Confidence"), menu("source", "Kind of source"));
+    return box;
   }
 
   /** `type`: a menu of the vault's types (and whatever this note says, even if undefined). */

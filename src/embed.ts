@@ -53,7 +53,7 @@ export function hashEmbed(text: string): number[] {
   return Array.from(v, (x) => x / norm);
 }
 
-export async function embedTexts(texts: string[], kind: "document" | "query"): Promise<number[][]> {
+export async function embedTexts(texts: string[], kind: "document" | "query", timeoutMs = 60_000): Promise<number[][]> {
   if (texts.length === 0) return [];
   switch (settings.embeddingProvider) {
     case "relaxai": {
@@ -66,7 +66,7 @@ export async function embedTexts(texts: string[], kind: "document" | "query"): P
         method: "POST",
         headers: { Authorization: `Bearer ${settings.relaxApiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({ input: texts, model: "Mistral-7b-embedding" }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`relaxai ${res.status}: ${(await res.text()).slice(0, 200)}`);
       const body = (await res.json()) as { data: { embedding: number[]; index: number }[] };
@@ -78,6 +78,7 @@ export async function embedTexts(texts: string[], kind: "document" | "query"): P
         method: "POST",
         headers: { Authorization: `Bearer ${settings.voyageApiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({ input: texts, model: "voyage-4-lite", input_type: kind, output_dimension: DIMS }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`voyage ${res.status}: ${(await res.text()).slice(0, 200)}`);
       const body = (await res.json()) as { data: { embedding: number[]; index: number }[] };
@@ -90,6 +91,7 @@ export async function embedTexts(texts: string[], kind: "document" | "query"): P
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model: "mxbai-embed-large", input }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`ollama ${res.status}: ${(await res.text()).slice(0, 200)}`);
       return ((await res.json()) as { embeddings: number[][] }).embeddings;
@@ -99,6 +101,35 @@ export async function embedTexts(texts: string[], kind: "document" | "query"): P
     default:
       return [];
   }
+}
+
+/** A search waits this long for the meaning of its words, then carries on with keywords alone. */
+export const QUERY_EMBED_TIMEOUT_MS = 4_000;
+/** After the provider fails a search, later searches skip it for this long instead of each waiting. */
+export const QUERY_RETRY_AFTER_MS = 60_000;
+let queryDownUntil = 0;
+
+/**
+ * The embedding of a search's words, or null while the provider is being left alone after a
+ * failure. Throws on the failure itself, so the caller can say why once. A person typing in the
+ * search box, or an assistant calling search, should never wait a minute on a slow provider: the
+ * keyword half of the search is already there.
+ */
+export async function embedQuery(text: string, opts: { timeoutMs?: number; now?: number } = {}): Promise<number[] | null> {
+  const now = opts.now ?? Date.now();
+  if (now < queryDownUntil) return null;
+  try {
+    const [v] = await embedTexts([text], "query", opts.timeoutMs ?? QUERY_EMBED_TIMEOUT_MS);
+    return v ?? null;
+  } catch (err) {
+    queryDownUntil = now + QUERY_RETRY_AFTER_MS;
+    throw err;
+  }
+}
+
+/** For tests: forget an earlier failure. */
+export function resetQueryEmbedding(): void {
+  queryDownUntil = 0;
 }
 
 export const toVector = (v: number[]) => `[${v.join(",")}]`;

@@ -19,6 +19,7 @@ import { zipSync, strToU8 } from "fflate";
 import { extractTags, findWikiLinks, isAttachmentPath, normalisePath, normaliseTarget, parseFrontmatter, resolveFile, rewriteWikiLinks, titleFromPath } from "../src/markdown";
 import type { Note, NoteSummary } from "../web/lib/api";
 import { resolveLocal } from "../web/lib/links";
+import { canvasLinks, isCanvasPath, parseCanvas } from "../src/canvas";
 import { merge3 } from "../src/merge3";
 import * as native from "./nativeFolders";
 
@@ -115,6 +116,8 @@ export const dirtyCount = (all = false) => (all ? [...folders.keys()].reduce((n,
 export function linksOf(id: number): string[] {
   const e = notes.get(id);
   if (!e) return [];
+  // A board links to the notes on its cards, and to [[links]] written on its text cards.
+  if (isCanvasPath(e.summary.path)) return (e.links ??= canvasLinks(parseCanvas(e.content) ?? { nodes: [], edges: [], extra: {} }));
   return (e.links ??= findWikiLinks(e.content).map((l) => l.target.split("#")[0]!.trim()));
 }
 export function lowerOf(id: number): string {
@@ -122,17 +125,22 @@ export function lowerOf(id: number): string {
   return e ? (e.lower ??= e.content.toLowerCase()) : "";
 }
 
+/** The files that are notes here: Markdown, and boards (`.canvas`, JSON Canvas: F43 step 7). */
+const NOTE_FILE = /\.(md|canvas)$/i;
+
 export const supportsFolders = () => typeof (window as any).showDirectoryPicker === "function";
 
 function summarise(id: number, path: string, content: string, updated: number): NoteSummary {
-  const { data } = parseFrontmatter(content);
+  // A board has no properties or tags of its own.
+  const board = isCanvasPath(path);
+  const { data } = board ? { data: {} as Record<string, unknown> } : parseFrontmatter(content);
   const raw = data.aliases ?? data.alias;
   const aliases = (Array.isArray(raw) ? raw : raw ? [raw] : []).map((a) => String(a).toLowerCase());
   return {
     id,
     path,
     title: titleFromPath(path),
-    tags: extractTags(content),
+    tags: board ? [] : extractTags(content),
     type: typeof data.type === "string" ? data.type : null,
     updated_at: new Date(updated).toISOString(),
     aliases: aliases.length ? aliases : null,
@@ -220,7 +228,7 @@ async function scan(dir: Dir): Promise<{ md: Found[]; files: Folder["files"] }> 
       if (h.kind === "directory") sub.push(walk(h as Dir, path));
       else {
         const fh = h as FileSystemFileHandle;
-        if (/\.md$/i.test(entryName)) md.push({ path, fh });
+        if (NOTE_FILE.test(entryName)) md.push({ path, fh });
         else if (isAttachmentPath(path)) files.set(path.toLowerCase(), { path, get: () => fh.getFile(), modified: (fh as any).modified });
       }
     }
@@ -354,9 +362,11 @@ function takeIn(id: number, e: Entry, text: string): boolean {
     if (text === base) return false; // our own write hasn't landed yet
     const merged = merge3(base, e.content, text);
     e.base = text;
-    if (!merged.clean) {
+    // A board merged line by line (a card or arrow to a line) must still be a board.
+    if (!merged.clean || (isCanvasPath(e.summary.path) && !parseCanvas(merged.text))) {
       const root = rootOf(e);
-      const copy = e.summary.path.replace(/\.md$/i, "") + ` (changed elsewhere ${new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", " ")}).md`;
+      const ext = isCanvasPath(e.summary.path) ? ".canvas" : ".md";
+      const copy = e.summary.path.replace(/\.(md|canvas)$/i, "") + ` (changed elsewhere ${new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", " ")})${ext}`;
       if (root) void writeFile(root, copy, text).then(() => refresh(e.folder)).catch((err) => saveError?.(err));
       return false;
     }
@@ -443,7 +453,7 @@ export async function openFiles(picked: File[], label: string): Promise<void> {
     if (rel.length > 1) rel.shift();
     const path = rel.join("/");
     if (path.split("/").some((p: string) => SKIP.test(p))) continue;
-    if (/\.md$/i.test(path)) md.push({ path, f });
+    if (NOTE_FILE.test(path)) md.push({ path, f });
     else if (isAttachmentPath(path)) folder.files.set(path.toLowerCase(), { path, get: async () => f });
   }
   md.sort((a, b) => a.path.localeCompare(b.path));
@@ -551,7 +561,8 @@ const exists = (path: string) => allNotes().some((n) => n.path.toLowerCase() ===
 export async function createNote(input: string, content = ""): Promise<NoteSummary> {
   if (!current) throw new Error("Open a folder first.");
   let path = normalisePath(input);
-  for (let n = 2; exists(path); n++) path = normalisePath(`${input.replace(/\.md$/i, "")} ${n}`);
+  const ext = isCanvasPath(path) ? ".canvas" : "";
+  for (let n = 2; exists(path); n++) path = normalisePath(`${input.replace(/\.(md|canvas)$/i, "")} ${n}${ext}`);
   const id = ++seq;
   // Dirty until it's written, so a look at the folder meanwhile doesn't take it for removed.
   const e: Entry = { folder: current.id, summary: summarise(id, path, content, Date.now()), content, dirty: true };

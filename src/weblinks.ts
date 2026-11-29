@@ -16,7 +16,6 @@ import { preparePhoto } from "./images";
 import { normalisePath, readingMinutes } from "./markdown";
 import * as notes from "./notes";
 import { settings } from "./settings";
-import { summariseLater } from "./summaries";
 import { saveAttachment } from "./transfer";
 import { listTypes } from "./typeIndex";
 import { STARTERS, starterNote, TYPES_FOLDER } from "./types";
@@ -284,7 +283,6 @@ export async function saveWeblink(vaultId: number, userId: number, raw: string, 
     if (!a) return { id: d.id, path: d.path, title: d.title, existed: true, article: false };
     const section = await articleFor(vaultId, userId, a, url, fileTitle(d.title) || "Weblink");
     await notes.overwriteContent(d.id, (cur) => (hasArticle(cur) ? cur : `${cur.replace(/\s+$/, "")}\n\n${section}`), userId);
-    void summariseLater(vaultId, userId, d.id);
     return { id: d.id, path: d.path, title: d.title, existed: true, article: true };
   };
 
@@ -352,7 +350,6 @@ export async function saveWeblink(vaultId: number, userId: number, raw: string, 
     ...(article ? [await articleFor(vaultId, userId, article, final, title)] : []),
   ].join("\n");
   const n = await notes.createNote(vaultId, userId, path, await notes.withNewId(vaultId, path, content));
-  if (article) void summariseLater(vaultId, userId, n.id);
   return { id: n.id, path: n.path, title: n.title, existed: false, article: !!article };
 }
 
